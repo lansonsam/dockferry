@@ -149,10 +149,12 @@ docs/                   设计文档
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh | sudo bash
+# 国内网络（raw.githubusercontent.com 直连不通时）：
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh | sudo bash
 # 安装时输入这台机器的内网地址（如 192.168.1.10），之后在局域网浏览器打开 http://192.168.1.10:3088，按向导创建管理员
 ```
 
-- 镜像：`ghcr.io/lansonsam/dockferry-core`、`ghcr.io/lansonsam/dockferry-web`（sing-box 1.14.8 已内置在 core 镜像里）。
+- 镜像同时发布在 GHCR（`ghcr.io/lansonsam/dockferry-core` / `-web`）和 Docker Hub（`lansonsam/dockferry-core` / `-web`），sing-box 1.14.8 已内置在 core 镜像里。脚本连不上 GitHub 时自动改用 Docker Hub，国内建议在 `/etc/docker/daemon.json` 配置 `registry-mirrors`（它只加速 Docker Hub，对 ghcr.io 无效）；也可用 `DOCKFERRY_REGISTRY=ghcr|dockerhub` 指定。
 - 安装到 `/opt/dockferry`（`DOCKFERRY_DIR=` 可改），数据在 `/opt/dockferry/data`；版本写在 `.env` 的 `DOCKFERRY_VERSION`，指定版本用 `sudo DOCKFERRY_VERSION=1.0.0 bash`。
 - 升级：重新运行安装脚本。卸载：`... | sudo bash -s -- uninstall`（保留数据，加 `--purge` 一起删除；会清理本项目的 nftables 表 `inet dockferry` 和策略路由）。
 - 面板（web）监听 `0.0.0.0:3088`，core API 只监听 `127.0.0.1:18090`。允许的访问地址写在 `.env` 的 `DOCKFERRY_WEB_ORIGIN`（逗号分隔，http 只允许 localhost 和内网 IP），换地址：`sudo DOCKFERRY_HOST=<新地址> bash install.sh`；不跑脚本时可用 `DOCKFERRY_HOST=` 预先指定，多个地址（例如再加 Tailscale IP）用逗号分隔。

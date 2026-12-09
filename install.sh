@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # DockFerry 一键安装 / 升级 / 卸载（Linux amd64 + Docker）。
 #   安装或升级：curl -fsSL https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh | sudo bash
+#   国内网络：  curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh | sudo bash
 #   指定版本：  ... | sudo DOCKFERRY_VERSION=1.0.0 bash
 #   卸载：      ... | sudo bash -s -- uninstall        （保留数据目录；加 --purge 一起删除）
 # 安装时会询问这台机器的内网地址（例如 192.168.1.10），局域网其他机器用 http://<该地址>:3088 访问面板。
 # 可选环境变量：DOCKFERRY_DIR（默认 /opt/dockferry）、DOCKFERRY_VERSION（默认 latest）、
-#               DOCKFERRY_HOST（内网地址，设置后不再询问；多个用逗号分隔，例如再加 Tailscale 地址）。
+#               DOCKFERRY_HOST（内网地址，设置后不再询问；多个用逗号分隔，例如再加 Tailscale 地址）、
+#               DOCKFERRY_REGISTRY（ghcr 或 dockerhub；默认自动判断：连不上 GitHub 时用 Docker Hub，
+#               国内可配合 Docker 的 registry-mirrors 加速——registry-mirrors 只对 Docker Hub 生效）。
 set -euo pipefail
 
-REPO_RAW="https://raw.githubusercontent.com/lansonsam/dockferry/main"
 DIR="${DOCKFERRY_DIR:-/opt/dockferry}"
 VERSION="${DOCKFERRY_VERSION:-}"
 HOST="${DOCKFERRY_HOST:-}"
+REGISTRY="${DOCKFERRY_REGISTRY:-}"
 PORT=3088
 
 say()  { printf '\033[1;32m[dockferry]\033[0m %s\n' "$*"; }
@@ -47,20 +50,66 @@ check_env() {
 
 write_files() {
   mkdir -p "$DIR/data"
-  local tmp
-  tmp="$(mktemp)"
-  curl -fsSL "$REPO_RAW/deploy/release/compose.yaml" -o "$tmp" || die "下载 compose.yaml 失败"
-  install -m 0644 "$tmp" "$DIR/compose.yaml"
-  rm -f "$tmp"
+  write_compose
   # .env：保留已有设置，只覆盖本次显式传入的值
   touch "$DIR/.env"
   set_env DOCKFERRY_DATA "$DIR/data" keep
   set_env DOCKFERRY_VERSION "${VERSION:-latest}" "$([[ -n $VERSION ]] && echo force || echo keep)"
+  if [[ -n "$REGISTRY" ]] || ! grep -q '^DOCKFERRY_IMAGE_PREFIX=' "$DIR/.env"; then
+    set_env DOCKFERRY_IMAGE_PREFIX "$(image_prefix)" force
+  fi
   if [[ -n "$HOST" ]] || ! grep -q '^DOCKFERRY_WEB_ORIGIN=' "$DIR/.env"; then
     ask_host
     set_env DOCKFERRY_WEB_ORIGIN "$(origins_for "$HOST")" force
   fi
   chmod 0600 "$DIR/.env"
+}
+
+# image_prefix：镜像仓库。ghcr.io 在国内拉取很慢，连不上 GitHub 时改用 Docker Hub（可走 registry-mirrors）。
+image_prefix() {
+  case "${REGISTRY:-auto}" in
+    ghcr) echo ghcr.io/lansonsam ;;
+    dockerhub) echo docker.io/lansonsam ;;
+    auto)
+      if curl -fsS -m 5 -o /dev/null https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh 2>/dev/null; then
+        echo ghcr.io/lansonsam
+      else
+        say "连不上 GitHub，改用 Docker Hub 镜像（建议在 /etc/docker/daemon.json 配置 registry-mirrors 加速）" >&2
+        echo docker.io/lansonsam
+      fi ;;
+    *) die "DOCKFERRY_REGISTRY 只能是 ghcr 或 dockerhub" ;;
+  esac
+}
+
+# write_compose：compose.yaml 直接写在脚本里，安装时不需要再从 GitHub 下载文件。
+write_compose() {
+  cat >"$DIR/compose.yaml" <<'YAML'
+# DockFerry 部署（由 install.sh 生成，重新运行脚本会覆盖；个性化设置写在同目录的 .env）。
+#   core：控制面 + sing-box 子进程；要改宿主机 nftables / ip rule，所以 host 网络 + NET_ADMIN，
+#         挂 docker.sock 管理 dockferry-net 和容器接入。API 只监听 127.0.0.1:18090。
+#   web ：面板，监听 0.0.0.0:3088，局域网其他机器用 http://<内网地址>:3088 访问。
+# .env：DOCKFERRY_VERSION、DOCKFERRY_IMAGE_PREFIX、DOCKFERRY_DATA、
+#       DOCKFERRY_WEB_ORIGIN（逗号分隔；http 只允许 localhost 和内网 IP），改完 docker compose up -d 生效。
+name: dockferry
+services:
+  core:
+    image: ${DOCKFERRY_IMAGE_PREFIX:-ghcr.io/lansonsam}/dockferry-core:${DOCKFERRY_VERSION:-latest}
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    restart: unless-stopped
+    environment:
+      DOCKFERRY_WEB_ORIGIN: ${DOCKFERRY_WEB_ORIGIN:-http://localhost:3088}
+    volumes:
+      - ${DOCKFERRY_DATA:-/opt/dockferry/data}:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    stop_grace_period: 15s
+  web:
+    image: ${DOCKFERRY_IMAGE_PREFIX:-ghcr.io/lansonsam}/dockferry-web:${DOCKFERRY_VERSION:-latest}
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [core]
+YAML
+  chmod 0644 "$DIR/compose.yaml"
 }
 
 # ask_host：没通过 DOCKFERRY_HOST 指定时，从终端读用户输入的内网地址（curl | bash 时 stdin 是脚本，所以读 /dev/tty）。
@@ -113,7 +162,7 @@ set_env() {
 install_or_upgrade() {
   check_env
   write_files
-  say "拉取镜像（版本 $(grep '^DOCKFERRY_VERSION=' "$DIR/.env" | cut -d= -f2)）"
+  say "拉取镜像 $(grep '^DOCKFERRY_IMAGE_PREFIX=' "$DIR/.env" | cut -d= -f2)/dockferry-*:$(grep '^DOCKFERRY_VERSION=' "$DIR/.env" | cut -d= -f2)"
   compose pull
   compose up -d --remove-orphans
   local i

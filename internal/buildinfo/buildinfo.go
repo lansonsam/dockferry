@@ -14,7 +14,7 @@ import (
 )
 
 // Version 是 DockFerry 版本号，发版时修改；也可用 -ldflags -X 覆盖。
-var Version = "1.0.0"
+var Version = "1.0.1"
 
 // 由 ldflags 注入；为空时回退到 Go 嵌入的 vcs 信息。
 var (

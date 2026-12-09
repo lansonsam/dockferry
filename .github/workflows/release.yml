@@ -1,4 +1,6 @@
-# 打 v* 标签时：跑测试 → 构建 amd64 镜像推到 GHCR → 创建 GitHub Release（附 install.sh）。
+# 打 v* 标签时：跑测试 → 构建 amd64 镜像推到 GHCR 和 Docker Hub → 创建 GitHub Release（附 install.sh）。
+# Docker Hub 给国内用户用（Docker 的 registry-mirrors 只加速 Docker Hub，不加速 ghcr.io），
+# 需要仓库 Secrets：DOCKERHUB_USERNAME、DOCKERHUB_TOKEN（Docker Hub 的 Access Token，权限 Read & Write）。
 # 手动触发（workflow_dispatch）只构建不推送，用来验证 Dockerfile。
 name: release
 on:
@@ -44,10 +46,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/dockferry-${{ matrix.component }}
+          images: |
+            ghcr.io/${{ github.repository_owner }}/dockferry-${{ matrix.component }}
+            docker.io/lansonsam/dockferry-${{ matrix.component }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -80,8 +89,6 @@ jobs:
       - uses: actions/checkout@v5
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            install.sh
-            deploy/release/compose.yaml
+          files: install.sh
           body_path: deploy/release/NOTES.md
           prerelease: ${{ contains(github.ref_name, '-') }}
