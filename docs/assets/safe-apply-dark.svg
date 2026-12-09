@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" font-family="Inter,'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#525252"/>
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="1199" height="299" rx="16" fill="#0a0a0a" stroke="#2a2a2a"/>
+  <text x="40" y="46" font-size="11" letter-spacing="3" font-weight="600" fill="#525252">SAFE APPLY</text>
+  <text x="40" y="74" font-size="20" font-weight="600" fill="#fafafa">先草稿，后校验，失败自动回滚</text>
+  <line x1="110" y1="152" x2="1090" y2="152" stroke="#2a2a2a" stroke-width="1.25"/>
+  <rect x="30" y="112" width="160" height="80" rx="10" fill="#141414" stroke="#2a2a2a"/>
+  <text x="110" y="148" text-anchor="middle" font-size="15" font-weight="600" fill="#fafafa">修改</text>
+  <text x="110" y="169" text-anchor="middle" font-size="12" fill="#a3a3a3">节点 / 规则 / DNS</text>
+  <circle cx="50" cy="112" r="11" fill="#fafafa"/>
+  <text x="50" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#0a0a0a">1</text>
+  <rect x="226" y="112" width="160" height="80" rx="10" fill="#141414" stroke="#2a2a2a"/>
+  <text x="306" y="148" text-anchor="middle" font-size="15" font-weight="600" fill="#fafafa">写入草稿</text>
+  <text x="306" y="169" text-anchor="middle" font-size="12" fill="#a3a3a3">revision + 1</text>
+  <circle cx="246" cy="112" r="11" fill="#fafafa"/>
+  <text x="246" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#0a0a0a">2</text>
+  <rect x="422" y="112" width="160" height="80" rx="10" fill="#141414" stroke="#2a2a2a"/>
+  <text x="502" y="148" text-anchor="middle" font-size="15" font-weight="600" fill="#fafafa">sing-box check</text>
+  <text x="502" y="169" text-anchor="middle" font-size="12" fill="#a3a3a3">校验候选配置</text>
+  <circle cx="442" cy="112" r="11" fill="#fafafa"/>
+  <text x="442" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#0a0a0a">3</text>
+  <rect x="618" y="112" width="160" height="80" rx="10" fill="#141414" stroke="#2a2a2a"/>
+  <text x="698" y="148" text-anchor="middle" font-size="15" font-weight="600" fill="#fafafa">自动快照</text>
+  <text x="698" y="169" text-anchor="middle" font-size="12" fill="#a3a3a3">可 diff / 回滚</text>
+  <circle cx="638" cy="112" r="11" fill="#fafafa"/>
+  <text x="638" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#0a0a0a">4</text>
+  <rect x="814" y="112" width="160" height="80" rx="10" fill="#141414" stroke="#2a2a2a"/>
+  <text x="894" y="148" text-anchor="middle" font-size="15" font-weight="600" fill="#fafafa">原子替换</text>
+  <text x="894" y="169" text-anchor="middle" font-size="12" fill="#a3a3a3">restart 内核</text>
+  <circle cx="834" cy="112" r="11" fill="#fafafa"/>
+  <text x="834" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#0a0a0a">5</text>
+  <rect x="1010" y="112" width="160" height="80" rx="10" fill="#fafafa" stroke="#fafafa"/>
+  <text x="1090" y="148" text-anchor="middle" font-size="15" font-weight="600" fill="#0a0a0a">已应用</text>
+  <text x="1090" y="169" text-anchor="middle" font-size="12" fill="#525252">确认内核可用</text>
+  <circle cx="1030" cy="112" r="11" fill="#0a0a0a" stroke="#fafafa"/>
+  <text x="1030" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#fafafa">6</text>
+  <path d="M502 192 V 228 H 306 V 196" fill="none" stroke="#525252" stroke-width="1.25" stroke-dasharray="4 4" marker-end="url(#a)"/>
+  <text x="516" y="222" font-size="12" text-anchor="start" fill="#a3a3a3">校验失败：保留草稿，旧配置照常运行</text>
+  <path d="M894 192 V 250 H 290 V 196" fill="none" stroke="#525252" stroke-width="1.25" stroke-dasharray="4 4" marker-end="url(#a)"/>
+  <text x="908" y="246" font-size="12" text-anchor="start" fill="#a3a3a3">重启失败：恢复旧文件并验证</text>
+  <text x="40" y="280" font-size="12" text-anchor="start" fill="#525252">切换 selector 节点、断开连接、容器加入或移出网络会立即生效，不走草稿。</text>
+</svg>

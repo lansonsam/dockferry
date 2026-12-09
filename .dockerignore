@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+.playwright-mcp
+bin
+data
+deploy/.stage
+conf.yaml
+*.exe
+*.log
+web/node_modules
+web/.next
+web/tsconfig.tsbuildinfo

@@ -1,0 +1,43 @@
+# DockFerry 启动配置模板。复制为 conf.yaml 后修改：cp conf.example.yaml conf.yaml
+# 优先级：环境变量 > conf.yaml > 默认值。conf.yaml 不进 git。
+# 也可以用 DOCKFERRY_CONFIG=/path/to/xxx.yaml 指定别的文件。
+
+# 开发模式：开启 API 调试台（http://localhost:3000/api/v1/_debug）并在终端打印每个请求。
+# 环境变量：DOCKFERRY_DEV=1/0
+dev: true
+
+# Go 后端监听地址。环境变量：DOCKFERRY_ADDR
+addr: 127.0.0.1:8080
+
+# 浏览器打开面板用的地址（协议 + 主机 + 端口，不带路径），多个用逗号分隔。环境变量：DOCKFERRY_WEB_ORIGIN
+# http 只允许 localhost 和内网 IP（例如 http://localhost:3000,http://192.168.1.10:3000），其他地址必须 https。
+origin: http://localhost:3000
+
+# 数据目录：管理员凭据、database.json、默认的 SQLite 数据库。
+# 相对路径按本文件所在目录解析。环境变量：DOCKFERRY_DATA_DIR
+data_dir: ./data
+
+# sing-box 可执行文件路径；留空按 PATH 查找。环境变量：DOCKFERRY_SINGBOX
+# singbox: /usr/local/bin/sing-box
+
+# 生成配置里 Clash API 的监听地址，应用后用它确认内核可用。环境变量：DOCKFERRY_CLASH_API
+# clash_api: 127.0.0.1:9090
+
+# 受信的转发代理（Next、反向代理）地址或网段。只有请求来自这些地址时，访问控制才读取
+# X-Forwarded-For 判断真实客户端；留空表示不信任任何转发头，只按 TCP 对端判断。
+# 面板经 Next 转发且要启用“访问来源限制”时，需要登记 Next 所在地址。环境变量：DOCKFERRY_TRUSTED_PROXIES（逗号分隔）
+# trusted_proxies:
+#   - 127.0.0.1/32
+
+# 内置 DNS 前端的监听地址（UDP+TCP）。局域网设备 / 容器把 DNS 指向它：本地记录、广告过滤、缓存、
+# 查询日志在这里处理，其余查询转发给 sing-box。留空（dns_listen: ""）不启用。
+# 端口 53 需要权限（Linux 上 root 或 CAP_NET_BIND_SERVICE）。环境变量：DOCKFERRY_DNS_LISTEN（off 表示关闭）
+# dns_listen: 0.0.0.0:1053
+
+# sing-box DNS 入站（dns-in）的监听地址，DNS 前端把查询转发到这里，应只监听回环。
+# 每条“来源（容器）”DNS 规则另占一个端口：本端口 +1、+2……
+# 同一台机器跑两个实例时，两边的 dns_listen / dns_inbound 都要错开。环境变量：DOCKFERRY_DNS_INBOUND
+# dns_inbound: 127.0.0.1:1054
+
+# 数据库连接串不放在这里（可能含密码），需要固定数据库时用环境变量：
+#   DOCKFERRY_DB_DRIVER=sqlite|postgres  DOCKFERRY_DB_DSN=...

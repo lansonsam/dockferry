@@ -1,0 +1,20 @@
+<svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <style>
+    .bg { fill: #0a0a0a; }
+    .fg { fill: #fafafa; }
+    .wave { stroke: #fafafa; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #fafafa; }
+      .fg { fill: #0a0a0a; }
+      .wave { stroke: #0a0a0a; }
+    }
+  </style>
+  <rect class="bg" width="32" height="32" rx="7" />
+  <g transform="translate(4 4) scale(0.75)">
+    <rect class="fg" x="7" y="9" width="8" height="6" rx="1" />
+    <rect class="fg" x="17" y="9" width="8" height="6" rx="1" opacity="0.6" />
+    <rect class="fg" x="12" y="3" width="8" height="5" rx="1" opacity="0.8" />
+    <path class="fg" d="M3 17h26l-3.6 6.2a2 2 0 0 1-1.73 1H8.33a2 2 0 0 1-1.73-1L3 17Z" />
+    <path class="wave" d="M3 28.5c2.2 0 2.2-1.5 4.3-1.5s2.2 1.5 4.3 1.5 2.2-1.5 4.4-1.5 2.2 1.5 4.3 1.5 2.2-1.5 4.3-1.5 2.2 1.5 4.4 1.5" stroke-width="1.6" stroke-linecap="round" />
+  </g>
+</svg>

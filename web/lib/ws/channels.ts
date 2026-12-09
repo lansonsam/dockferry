@@ -1,0 +1,103 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { z } from "zod";
+import { connectionsSnapshotSchema, logLineSchema, systemEventSchema, trafficTickSchema, type ConnectionsSnapshot, type SystemEvent, type TrafficTick } from "@/schemas/monitor";
+import { dnsLogSchema } from "@/schemas/dns";
+import { useChannel } from "./use-websocket";
+
+const logBatch = z.union([z.array(logLineSchema), logLineSchema.transform((l) => [l])]);
+const dnsBatch = z.union([z.array(dnsLogSchema), dnsLogSchema.transform((l) => [l])]);
+
+export type TrafficPoint = TrafficTick & { t: number };
+
+/** /ws/traffic：保留最近 60 个点 */
+export function useTrafficStream(maxPoints = 60) {
+  const [points, setPoints] = useState<TrafficPoint[]>(() =>
+    Array.from({ length: maxPoints }, (_, i) => ({ t: Date.now() - (maxPoints - i) * 1000, up: 0, down: 0 })),
+  );
+  useChannel("traffic", trafficTickSchema, (tick) =>
+    setPoints((p) => [...p.slice(-(maxPoints - 1)), { ...tick, t: Date.now() }]),
+  );
+  return points;
+}
+
+/** /ws/connections：全量快照 */
+export function useConnectionsStream(paused = false) {
+  const [snap, setSnap] = useState<ConnectionsSnapshot | null>(null);
+  const pausedRef = useRef(paused);
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+  useChannel("connections", connectionsSnapshotSchema, (s) => {
+    if (!pausedRef.current) setSnap(s);
+  });
+  return snap;
+}
+
+/** /ws/events：系统事件（配置应用、订阅刷新、内核状态等），供刷新查询、弹提示 */
+export function useSystemEvents(onEvent: (e: SystemEvent) => void, enabled = true) {
+  useChannel("events", systemEventSchema, onEvent, { enabled });
+}
+
+/**
+ * 环形缓冲 + 每帧批量 setState（设计文档 7.5）
+ * 新数据在前；暂停时继续接收但不刷新界面（计入 buffered）。
+ */
+function useRingStream<T>(max: number, paused: boolean) {
+  const [items, setItems] = useState<T[]>([]);
+  const [buffered, setBuffered] = useState(0);
+  const queue = useRef<T[]>([]);
+  const frame = useRef<number | null>(null);
+  const pausedRef = useRef(paused);
+
+  const flush = useCallback(() => {
+    frame.current = null;
+    if (pausedRef.current || queue.current.length === 0) return;
+    const batch = queue.current.reverse();
+    queue.current = [];
+    setItems((prev) => {
+      const next = batch.concat(prev);
+      return next.length > max ? next.slice(0, max) : next;
+    });
+    setBuffered(0);
+  }, [max]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+    if (!paused && queue.current.length) frame.current = requestAnimationFrame(flush);
+  }, [paused, flush]);
+
+  const push = useCallback(
+    (batch: T[]) => {
+      queue.current.push(...batch);
+      if (queue.current.length > max) queue.current = queue.current.slice(-max);
+      if (pausedRef.current) setBuffered(queue.current.length);
+      else if (frame.current == null) frame.current = requestAnimationFrame(flush);
+    },
+    [flush, max],
+  );
+
+  useEffect(() => () => {
+    if (frame.current != null) cancelAnimationFrame(frame.current);
+  }, []);
+
+  const clear = useCallback(() => {
+    queue.current = [];
+    setItems([]);
+    setBuffered(0);
+  }, []);
+  return { items, buffered, clear, push };
+}
+
+export function useLogStream(paused: boolean, max = 5000) {
+  const s = useRingStream<z.output<typeof logLineSchema>>(max, paused);
+  useChannel("logs", logBatch, s.push);
+  return s;
+}
+
+export function useDnsStream(paused: boolean, max = 5000) {
+  const s = useRingStream<z.output<typeof dnsLogSchema>>(max, paused);
+  useChannel("dns", dnsBatch, s.push);
+  return s;
+}

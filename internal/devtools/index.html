@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DockFerry API 调试台</title>
+<style>
+  :root {
+    --bg: #f7f7f8; --surface: #ffffff; --sunken: #f3f3f5; --line: #e6e6ea; --line-strong: #d7d7dd;
+    --text: #18181b; --muted: #6b6b76; --faint: #9a9aa5; --accent: #2563eb; --accent-soft: #eef3ff;
+    --code-bg: #fbfbfc; --hover: #f0f0f3; --active: #e9e9ee;
+    --get: #15803d; --get-bg: #e8f6ec; --post: #1d4ed8; --post-bg: #e8efff; --put: #7c3aed; --put-bg: #f1eaff;
+    --patch: #c2410c; --patch-bg: #fdeee4; --delete: #b91c1c; --delete-bg: #fdeaea; --ws: #0e7490; --ws-bg: #e3f5f8;
+    --ok: #15803d; --warn: #b45309; --err: #b91c1c; --req: #be123c; --req-bg: #fdecef;
+    --j-key: #1d4ed8; --j-str: #15803d; --j-num: #c2410c; --j-lit: #7c3aed; --j-punc: #6b6b76;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0c0e; --surface: #131316; --sunken: #18181c; --line: #26262c; --line-strong: #33333b;
+      --text: #ededf0; --muted: #a0a0ab; --faint: #6e6e78; --accent: #6ea0ff; --accent-soft: #17213a;
+      --code-bg: #101013; --hover: #1c1c21; --active: #23232a;
+      --get: #4ade80; --get-bg: #12291b; --post: #7aa7ff; --post-bg: #152038; --put: #b794ff; --put-bg: #231a38;
+      --patch: #fb923c; --patch-bg: #2e1d10; --delete: #f87171; --delete-bg: #2e1414; --ws: #5fd3e6; --ws-bg: #0f2a30;
+      --ok: #4ade80; --warn: #fbbf24; --err: #f87171; --req: #fb7185; --req-bg: #2e141b;
+      --j-key: #7aa7ff; --j-str: #86efac; --j-num: #fdba74; --j-lit: #c4b5fd; --j-punc: #8b8b96;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 14px/1.6 var(--sans); background: var(--bg); color: var(--text); display: flex; }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  code, .mono { font-family: var(--mono); }
+
+  /* ---------- 左栏 ---------- */
+  nav { width: 280px; flex: none; height: 100vh; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--bg); }
+  .brand { padding: 18px 20px 10px; font-weight: 700; font-size: 16px; letter-spacing: -.01em; display: flex; align-items: baseline; gap: 8px; }
+  .brand small { color: var(--faint); font-weight: 500; font-size: 12px; }
+  .search { margin: 6px 14px 10px; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+  .search input { border: 0; outline: 0; background: transparent; flex: 1; min-width: 0; font-size: 13px; }
+  .search kbd { font: 11px var(--mono); color: var(--faint); }
+  .filters { display: flex; gap: 6px; padding: 0 14px 10px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 1px 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .chip.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  #nav { flex: 1; overflow: auto; padding: 0 10px 20px; }
+  .section { margin-top: 14px; padding: 0 10px 4px; font-size: 12px; font-weight: 700; color: var(--text); }
+  .grp { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px; border-radius: 8px; color: var(--muted); cursor: pointer; user-select: none; font-size: 13.5px; }
+  .grp:hover { background: var(--hover); color: var(--text); }
+  .grp .chev { transition: transform .15s; color: var(--faint); font-size: 11px; }
+  .grp.open .chev { transform: rotate(90deg); }
+  .grp .cnt { font-size: 11px; color: var(--faint); margin-left: auto; margin-right: 8px; }
+  .items { display: none; }
+  .grp.open + .items { display: block; }
+  .item { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 14px; border-radius: 8px; cursor: pointer; font-size: 13.5px; color: var(--text); }
+  .item:hover { background: var(--hover); }
+  .item.active { background: var(--active); font-weight: 600; }
+  .item.planned { color: var(--faint); }
+  .item .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .ms { font-size: 10px; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .navfoot { border-top: 1px solid var(--line); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+  .navfoot .row { display: flex; gap: 6px; align-items: center; }
+  .navfoot input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; background: var(--surface); font-size: 12.5px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: inline-block; flex: none; }
+  .dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
+
+  /* 请求方式标签 */
+  .m { flex: none; display: inline-block; font: 700 9.5px/16px var(--mono); padding: 0 5px; border-radius: 4px; min-width: 42px; text-align: center; letter-spacing: .02em; }
+  .m.GET { color: var(--get); background: var(--get-bg); } .m.POST { color: var(--post); background: var(--post-bg); }
+  .m.PUT { color: var(--put); background: var(--put-bg); } .m.PATCH { color: var(--patch); background: var(--patch-bg); }
+  .m.DELETE { color: var(--delete); background: var(--delete-bg); } .m.WS { color: var(--ws); background: var(--ws-bg); }
+  .m.big { font-size: 12px; line-height: 24px; padding: 0 9px; min-width: 0; border-radius: 6px; }
+
+  /* ---------- 主区 ---------- */
+  #main { flex: 1; height: 100vh; overflow: auto; background: var(--surface); }
+  .warn-bar { display: none; padding: 8px 24px; background: #fff7e6; color: #8a5a00; border-bottom: 1px solid #f3dfb5; font-size: 13px; }
+  @media (prefers-color-scheme: dark) { .warn-bar { background: #2a2110; color: #f0c674; border-color: #4a3a17; } }
+  .page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); gap: 44px; max-width: 1240px; margin: 0 auto; padding: 40px 40px 80px; }
+  .empty { padding: 120px 40px; text-align: center; color: var(--muted); }
+  .crumb { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  h1 { font-size: 30px; line-height: 1.25; margin: 6px 0 8px; letter-spacing: -.02em; }
+  .lead { color: var(--muted); margin: 0 0 18px; font-size: 15px; }
+  .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
+  .badge { font-size: 12px; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  .endpoint { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--code-bg); }
+  .endpoint .path { font: 14px var(--mono); flex: 1; overflow-x: auto; white-space: nowrap; }
+  .endpoint .path .pv { color: var(--accent); }
+  .btn { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 5px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+  .btn:hover { border-color: var(--line-strong); background: var(--hover); }
+  .btn.primary { background: var(--text); color: var(--surface); border-color: var(--text); font-weight: 600; }
+  .btn.primary:hover { opacity: .88; background: var(--text); }
+  .btn.small { padding: 2px 8px; font-size: 12px; }
+  h2 { font-size: 20px; margin: 34px 0 6px; letter-spacing: -.01em; }
+  .h2note { color: var(--muted); font-size: 13px; margin: 0 0 6px; }
+  .field { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .field:last-child { border-bottom: 0; }
+  .fhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .fname { font: 600 13.5px var(--mono); }
+  .ftype { font: 12px var(--mono); color: var(--muted); background: var(--sunken); padding: 0 6px; border-radius: 4px; }
+  .freq { font-size: 11.5px; color: var(--req); background: var(--req-bg); padding: 0 6px; border-radius: 4px; }
+  .fdesc { color: var(--muted); margin-top: 4px; font-size: 13.5px; }
+  .field input { margin-top: 8px; width: 100%; max-width: 420px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font: 13px var(--mono); background: var(--surface); outline: 0; }
+  .field input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  textarea { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: 12.5px/1.6 var(--mono); background: var(--code-bg); outline: 0; resize: vertical; tab-size: 2; }
+  .bodybar { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 6px; }
+  .sendbar { position: sticky; bottom: 0; margin-top: 26px; padding: 12px 0; background: linear-gradient(transparent, var(--surface) 30%); display: flex; gap: 10px; align-items: center; }
+  .hint { color: var(--faint); font-size: 12px; }
+  kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
+
+  /* ---------- 右栏 ---------- */
+  .side { position: sticky; top: 24px; align-self: start; display: flex; flex-direction: column; gap: 16px; max-height: calc(100vh - 48px); }
+  .card { border: 1px solid var(--line); border-radius: 14px; background: var(--code-bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+  .tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .tab { padding: 9px 8px 8px; font-size: 12.5px; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; user-select: none; }
+  .tab.on { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
+  .tabs .sp { flex: 1; }
+  .tabs .meta { font: 12px var(--mono); color: var(--muted); margin-right: 6px; }
+  .iconbtn { border: 0; background: transparent; cursor: pointer; color: var(--faint); padding: 4px 6px; border-radius: 6px; font-size: 12px; }
+  .iconbtn:hover { color: var(--text); background: var(--hover); }
+  pre { margin: 0; padding: 14px 16px; font: 12.5px/1.65 var(--mono); white-space: pre-wrap; word-break: break-word; overflow: auto; }
+  #reqCode { max-height: 34vh; }
+  #resCode { max-height: 46vh; }
+  .j-key { color: var(--j-key); } .j-str { color: var(--j-str); } .j-num { color: var(--j-num); } .j-lit { color: var(--j-lit); } .j-punc { color: var(--j-punc); }
+  .sh-cmd { color: var(--j-lit); } .sh-flag { color: var(--j-key); } .sh-str { color: var(--j-str); }
+  .status { font-weight: 700; }
+  .s2 { color: var(--ok); } .s3 { color: var(--muted); } .s4 { color: var(--warn); } .s5, .s0 { color: var(--err); }
+  details.hdrs summary { cursor: pointer; padding: 6px 16px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  details.hdrs pre { color: var(--muted); max-height: 20vh; border-bottom: 1px solid var(--line); }
+  .wsbar { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .wsbar input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font: 12.5px var(--mono); background: var(--surface); }
+  #wsLog { max-height: 40vh; min-height: 120px; }
+  .hist { max-height: 22vh; overflow: auto; }
+  .hrow { display: flex; gap: 8px; align-items: center; padding: 5px 14px; font: 12px var(--mono); cursor: pointer; border-bottom: 1px solid var(--line); }
+  .hrow:last-child { border-bottom: 0; }
+  .hrow:hover { background: var(--hover); }
+  .hrow .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .placeholder { color: var(--faint); padding: 14px 16px; font-size: 12.5px; }
+  @media (max-width: 1100px) { .page { grid-template-columns: 1fr; } .side { position: static; max-height: none; } }
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand">DockFerry API <small id="ver"></small></div>
+  <label class="search"><span style="color:var(--faint)">⌕</span><input id="q" placeholder="搜索接口…" autocomplete="off"><kbd>⌘K</kbd></label>
+  <div class="filters" id="filters">
+    <span class="chip on" data-f="">全部</span><span class="chip" data-f="done">已实现</span><span class="chip" data-f="planned">占位</span><span class="chip" data-f="public">公开</span>
+  </div>
+  <div id="nav"></div>
+  <div class="navfoot">
+    <div class="row"><span class="dot" id="sessDot"></span><span id="sessText">检查会话…</span></div>
+    <div class="row" style="color:var(--faint)" id="initText"></div>
+    <div class="row" id="loginRow"><input type="password" id="pw" placeholder="管理员密码" autocomplete="current-password"><button class="btn small" id="login">登录</button></div>
+    <div class="row" id="logoutRow" style="display:none"><button class="btn small" id="logout">退出登录</button></div>
+  </div>
+</nav>
+<div id="main">
+  <div class="warn-bar" id="originWarn"></div>
+  <div class="empty" id="empty">从左侧选择一个接口</div>
+  <div class="page" id="page" style="display:none">
+    <article>
+      <div class="crumb" id="crumb"></div>
+      <h1 id="title"></h1>
+      <p class="lead" id="lead"></p>
+      <div class="badges" id="badges"></div>
+      <div class="endpoint">
+        <span class="m big" id="epMethod"></span>
+        <span class="path" id="epPath"></span>
+        <button class="iconbtn" id="copyPath" title="复制路径">复制</button>
+      </div>
+      <div id="paramsSec"><h2>路径参数</h2><div id="params"></div></div>
+      <div id="querySec"><h2>查询参数</h2><p class="h2note">留空的不会拼到 URL 上。</p><div id="query"></div></div>
+      <div id="bodySec">
+        <h2>请求体</h2>
+        <div id="bodyFields"></div>
+        <div class="bodybar"><span class="hint">JSON，留空则不发送请求体</span><span><button class="btn small" id="resetBody">恢复示例</button> <button class="btn small" id="fmt">格式化</button></span></div>
+        <textarea id="body" rows="10" spellcheck="false"></textarea>
+      </div>
+      <div class="sendbar" id="sendbar">
+        <button class="btn primary" id="send">发送请求</button>
+        <span class="hint"><kbd>⌘</kbd> <kbd>Enter</kbd></span>
+      </div>
+    </article>
+    <aside class="side">
+      <div class="card" id="reqCard">
+        <div class="tabs" id="reqTabs"><span class="tab on" data-t="curl">cURL</span><span class="tab" data-t="fetch">fetch</span><span class="sp"></span><button class="iconbtn" id="copyReq">复制</button></div>
+        <pre id="reqCode"></pre>
+      </div>
+      <div class="card" id="wsCard" style="display:none">
+        <div class="tabs"><span class="tab on">WebSocket</span><span class="sp"></span><span class="meta" id="wsState">未连接</span><button class="iconbtn" id="wsConnect">连接</button><button class="iconbtn" id="wsClear">清空</button></div>
+        <div class="wsbar"><input id="wsMsg" placeholder="发送一条文本消息"><button class="btn small" id="wsSend">发送</button></div>
+        <pre id="wsLog"></pre>
+      </div>
+      <div class="card" id="resCard">
+        <div class="tabs" id="resTabs"><span class="tab on" data-t="example">示例响应</span><span class="tab" data-t="actual">实际响应</span><span class="sp"></span><span class="meta" id="resMeta"></span><button class="iconbtn" id="copyRes">复制</button></div>
+        <details class="hdrs" id="resHdrWrap" style="display:none"><summary>响应头</summary><pre id="resHeaders"></pre></details>
+        <pre id="resCode"></pre>
+      </div>
+      <div class="card">
+        <div class="tabs"><span class="tab on">历史</span><span class="sp"></span><button class="iconbtn" id="clearHist">清空</button></div>
+        <div class="hist" id="history"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+<script>
+"use strict";
+const DEBUG = "/api/v1/_debug";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem("dfdbg:" + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("dfdbg:" + k, JSON.stringify(v)); } catch {} },
+};
+
+let routes = [], groups = [], current = null, ws = null, filter = "", reqTab = "curl", resTab = "example", lastRes = null;
+const keyOf = (r) => r.method + " " + r.path;
+const methodTag = (r) => (r.websocket ? "WS" : r.method);
+const isWrite = (r) => !r.websocket && !["GET", "HEAD"].includes(r.method);
+
+// ---------- JSON / shell 高亮（只用 textContent，不拼 HTML） ----------
+function renderJSON(pre, text) {
+  pre.replaceChildren();
+  let pretty = text;
+  try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch { pre.textContent = text; return; }
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([{}[\],:])/g;
+  let last = 0, m;
+  while ((m = re.exec(pretty))) {
+    if (m.index > last) pre.append(pretty.slice(last, m.index));
+    if (m[1]) { pre.append(el("span", m[2] ? "j-key" : "j-str", m[1])); if (m[2]) pre.append(el("span", "j-punc", m[2])); }
+    else if (m[3]) pre.append(el("span", "j-lit", m[3]));
+    else if (m[4]) pre.append(el("span", "j-num", m[4]));
+    else pre.append(el("span", "j-punc", m[5]));
+    last = re.lastIndex;
+  }
+  pre.append(pretty.slice(last));
+}
+function renderShell(pre, text) {
+  pre.replaceChildren();
+  const re = /^(curl)\b|(\s)(-{1,2}[a-zA-Z-]+)|('(?:[^']|'\\'')*')/gm;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) pre.append(text.slice(last, m.index));
+    if (m[1]) pre.append(el("span", "sh-cmd", m[1]));
+    else if (m[3]) { pre.append(m[2]); pre.append(el("span", "sh-flag", m[3])); }
+    else pre.append(el("span", "sh-str", m[4]));
+    last = re.lastIndex;
+  }
+  pre.append(text.slice(last));
+}
+
+// ---------- 加载 ----------
+async function load() {
+  const res = await fetch(DEBUG + "/routes", { cache: "no-store" });
+  const data = await res.json();
+  routes = data.routes; groups = data.groups;
+  if (data.origin && data.origin !== location.origin) {
+    const w = $("originWarn"); w.style.display = "block";
+    w.textContent = `当前页面来源是 ${location.origin}，后端只接受 ${data.origin} 的写请求和 WebSocket。请从 ${data.origin}${DEBUG} 打开（经 Next 转发）。`;
+  }
+  renderNav();
+  const fromHash = decodeURIComponent(location.hash.slice(1));
+  const r = routes.find((x) => keyOf(x) === fromHash) || routes.find((x) => keyOf(x) === store.get("last"));
+  if (r) select(r, null, true);
+}
+
+// ---------- 左栏 ----------
+function matches(r, q) {
+  if (filter === "done" && r.milestone) return false;
+  if (filter === "planned" && !r.milestone) return false;
+  if (filter === "public" && !r.public) return false;
+  if (!q) return true;
+  const hay = (r.path + " " + r.method + " " + r.module + " " + (r.doc?.title || "")).toLowerCase();
+  return q.split(/\s+/).every((w) => hay.includes(w));
+}
+function renderNav() {
+  const q = $("q").value.trim().toLowerCase();
+  const open = store.get("open", {});
+  const nav = $("nav"); nav.replaceChildren();
+  let section = null, any = false;
+  for (const g of groups) {
+    const items = routes.filter((r) => r.module === g.module && matches(r, q));
+    if (!items.length) continue;
+    any = true;
+    if (g.section !== section) { nav.append(el("div", "section", g.section)); section = g.section; }
+    const isOpen = q || filter || open[g.module] || (current && current.module === g.module);
+    const head = el("div", "grp" + (isOpen ? " open" : ""));
+    head.append(el("span", "", g.label));
+    const done = items.filter((r) => !r.milestone).length;
+    head.append(el("span", "cnt", done ? `${done}/${items.length}` : String(items.length)));
+    head.append(el("span", "chev", "▶"));
+    head.onclick = () => { const o = store.get("open", {}); o[g.module] = !head.classList.contains("open"); store.set("open", o); head.classList.toggle("open"); };
+    const box = el("div", "items");
+    for (const r of items) {
+      const it = el("div", "item" + (r.milestone ? " planned" : "") + (current && keyOf(current) === keyOf(r) ? " active" : ""));
+      it.append(el("span", "m " + methodTag(r), methodTag(r)));
+      it.append(el("span", "t", r.doc?.title || r.path));
+      if (r.milestone) it.append(el("span", "ms", r.milestone));
+      it.title = r.method + " " + r.path;
+      it.onclick = () => select(r);
+      box.append(it);
+    }
+    nav.append(head, box);
+  }
+  if (!any) nav.append(el("div", "placeholder", "没有匹配的接口"));
+}
+
+// ---------- 中栏 ----------
+function fieldRow(f, withInput, value, onInput) {
+  const row = el("div", "field");
+  const head = el("div", "fhead");
+  head.append(el("span", "fname", f.name), el("span", "ftype", f.type));
+  if (f.required) head.append(el("span", "freq", "必填"));
+  row.append(head);
+  if (f.desc) row.append(el("div", "fdesc", f.desc));
+  if (withInput) {
+    const inp = el("input"); inp.value = value ?? ""; inp.placeholder = f.name; inp.spellcheck = false;
+    inp.dataset.name = f.name; inp.oninput = onInput; row.append(inp);
+  }
+  return row;
+}
+function select(r, restore, quiet) {
+  current = r;
+  closeWS();
+  store.set("last", keyOf(r));
+  if (!quiet) history.replaceState(null, "", "#" + encodeURIComponent(keyOf(r)));
+  const d = r.doc || { title: r.path };
+  const g = groups.find((x) => x.module === r.module);
+  $("empty").style.display = "none"; $("page").style.display = "grid";
+  const crumb = $("crumb"); crumb.replaceChildren(el("span", "", g ? g.section : ""), el("span", "", "›"), el("span", "", g ? g.label : r.module));
+  $("title").textContent = d.title;
+  $("lead").textContent = d.desc || "";
+  $("lead").style.display = d.desc ? "" : "none";
+  const b = $("badges"); b.replaceChildren();
+  b.append(el("span", "badge" + (r.milestone ? " warn" : " ok"), r.milestone ? `占位 · ${r.milestone} 实现，登录后返回 501` : "已实现"));
+  b.append(el("span", "badge", r.public ? "公开，无需登录" : "需要登录"));
+  if (r.websocket) b.append(el("span", "badge", "WebSocket"));
+  if (r.direct) b.append(el("span", "badge", "不在 /api/v1 下，经 Go 内部转发调用"));
+  b.append(el("span", "badge", "模块 " + r.module));
+  const m = $("epMethod"); m.className = "m big " + methodTag(r); m.textContent = r.websocket ? "WS" : r.method;
+
+  const saved = store.get("params:" + keyOf(r), {});
+  const params = $("params"); params.replaceChildren();
+  for (const f of d.params || []) params.append(fieldRow(f, true, restore?.params?.[f.name] ?? saved[f.name], refresh));
+  $("paramsSec").style.display = (d.params || []).length ? "" : "none";
+  const query = $("query"); query.replaceChildren();
+  const savedQ = store.get("query:" + keyOf(r), {});
+  for (const f of d.query || []) query.append(fieldRow(f, true, restore?.query?.[f.name] ?? savedQ[f.name], refresh));
+  $("querySec").style.display = (d.query || []).length ? "" : "none";
+
+  const write = isWrite(r);
+  $("bodySec").style.display = write ? "" : "none";
+  const bf = $("bodyFields"); bf.replaceChildren();
+  for (const f of d.body || []) bf.append(fieldRow(f, false));
+  $("body").value = restore?.body ?? store.get("body:" + keyOf(r), exampleBody(r));
+  $("sendbar").style.display = r.websocket ? "none" : "";
+  $("wsCard").style.display = r.websocket ? "" : "none";
+  $("send").textContent = r.milestone ? "发送请求（预期 501）" : "发送请求";
+  lastRes = restore?.res || null;
+  setResTab(lastRes ? "actual" : "example");
+  refresh();
+  renderNav();
+  $("main").scrollTop = 0;
+}
+function exampleBody(r) {
+  const ex = r.doc?.example;
+  if (ex === undefined || ex === null) return isWrite(r) && (r.doc?.body || []).length ? "{}" : "";
+  return JSON.stringify(ex, null, 2);
+}
+function values(boxId) {
+  const out = {};
+  for (const inp of $(boxId).querySelectorAll("input")) out[inp.dataset.name] = inp.value;
+  return out;
+}
+function builtPath() {
+  const p = values("params");
+  let path = current.path.replace(/\{([^}.]+)(\.\.\.)?\}/g, (_, n) => (p[n] ? encodeURIComponent(p[n]) : `{${n}}`));
+  const q = Object.entries(values("query")).filter(([, v]) => v !== "");
+  if (q.length) path += "?" + new URLSearchParams(q).toString();
+  return path;
+}
+// 实际请求地址：/healthz 这类不在 /api/v1 下的接口经 Go 内部转发。
+const requestURL = (path) => (current.direct ? DEBUG + "/direct" + path : path);
+
+function refresh() {
+  if (!current) return;
+  store.set("params:" + keyOf(current), values("params"));
+  store.set("query:" + keyOf(current), values("query"));
+  const path = builtPath();
+  const ep = $("epPath"); ep.replaceChildren();
+  for (const part of path.split(/(\{[^}]+\})/)) ep.append(/^\{/.test(part) ? el("span", "pv", part) : part);
+  renderReq();
+  if (resTab === "example") renderRes();
+}
+
+// ---------- 右栏 ----------
+function bodyText() { return isWrite(current) ? $("body").value.trim() : ""; }
+function curlText() {
+  const base = location.origin, path = builtPath();
+  if (current.websocket) {
+    return `# WebSocket：浏览器里用下方「连接」；命令行可用 websocat\nwebsocat -H 'Origin: ${base}' \\\n  -H 'Cookie: dockferry_session=<从浏览器复制>' \\\n  '${base.replace(/^http/, "ws")}${path}'`;
+  }
+  const lines = [`curl -X ${current.method} '${base}${requestURL(path)}'`];
+  if (isWrite(current)) lines.push(`-H 'Origin: ${base}'`);
+  if (!current.public) lines.push(`-b 'dockferry_session=<从浏览器复制>'`);
+  const body = bodyText();
+  if (body) { lines.push(`-H 'Content-Type: application/json'`); lines.push(`-d '${compact(body).replace(/'/g, `'\\''`)}'`); }
+  return lines.join(" \\\n  ");
+}
+function fetchText() {
+  const path = builtPath();
+  if (current.websocket) {
+    return `const ws = new WebSocket(\`\${location.origin.replace(/^http/, "ws")}${path}\`);\nws.onmessage = (e) => console.log(JSON.parse(e.data));`;
+  }
+  const body = bodyText();
+  const opts = [`  method: "${current.method}",`];
+  if (body) opts.push(`  headers: { "Content-Type": "application/json" },`, `  body: JSON.stringify(${indent(prettyOr(body), "  ")}),`);
+  return `const res = await fetch("${requestURL(path)}", {\n${opts.join("\n")}\n});\nconst data = await res.json();`;
+}
+const compact = (t) => { try { return JSON.stringify(JSON.parse(t)); } catch { return t; } };
+const prettyOr = (t) => { try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; } };
+const indent = (t, pad) => t.split("\n").map((l, i) => (i ? pad + l : l)).join("\n");
+function renderReq() { const pre = $("reqCode"); reqTab === "curl" ? renderShell(pre, curlText()) : (pre.textContent = fetchText()); }
+
+function setResTab(t) {
+  resTab = t;
+  for (const tab of $("resTabs").querySelectorAll(".tab")) tab.classList.toggle("on", tab.dataset.t === t);
+  renderRes();
+}
+function renderRes() {
+  const pre = $("resCode"), meta = $("resMeta");
+  $("resHdrWrap").style.display = "none";
+  meta.replaceChildren();
+  if (resTab === "example") {
+    const ex = current?.doc?.response;
+    if (ex === undefined || ex === null) { pre.replaceChildren(el("span", "placeholder", "这个接口没有示例响应")); return; }
+    if (current.milestone) meta.append("预期结构");
+    renderJSON(pre, JSON.stringify(ex));
+    return;
+  }
+  if (!lastRes) { pre.replaceChildren(el("span", "placeholder", "还没有发送请求。")); return; }
+  meta.append(el("span", "status s" + String(lastRes.status).charAt(0), String(lastRes.status || "ERR")), ` · ${lastRes.ms} ms`);
+  if (lastRes.headers) { $("resHdrWrap").style.display = ""; $("resHeaders").textContent = lastRes.headers; }
+  renderJSON(pre, lastRes.text);
+}
+
+async function send() {
+  if (!current || current.websocket) return;
+  const body = bodyText();
+  if (body) { try { JSON.parse(body); } catch (e) { lastRes = { status: 0, ms: 0, text: "请求体不是合法 JSON：" + e.message }; return setResTab("actual"); } }
+  const path = builtPath();
+  if (/\{[^}]+\}/.test(path)) { lastRes = { status: 0, ms: 0, text: "还有路径参数没填：" + path }; return setResTab("actual"); }
+  const opts = { method: current.method, credentials: "same-origin", cache: "no-store", headers: {} };
+  if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = body; store.set("body:" + keyOf(current), $("body").value); }
+  $("send").disabled = true;
+  const t0 = performance.now();
+  try {
+    const res = await fetch(requestURL(path), opts);
+    const text = await res.text();
+    const headers = []; res.headers.forEach((v, k) => headers.push(`${k}: ${v}`));
+    lastRes = { status: res.status, ms: Math.round(performance.now() - t0), headers: headers.join("\n"), text };
+    addHistory({ key: keyOf(current), path, status: res.status, params: values("params"), query: values("query"), body: body ? $("body").value : undefined, res: lastRes });
+    if (current.path.startsWith("/api/v1/auth/") || current.path.startsWith("/api/v1/setup/")) refreshSession();
+  } catch (e) {
+    lastRes = { status: 0, ms: Math.round(performance.now() - t0), text: "网络错误：" + e.message };
+  } finally { $("send").disabled = false; }
+  setResTab("actual");
+}
+
+// ---------- WebSocket ----------
+function wsLog(line) {
+  const log = $("wsLog");
+  log.textContent += `[${new Date().toLocaleTimeString()}] ${line}\n`;
+  if (log.textContent.length > 200000) log.textContent = log.textContent.slice(-150000);
+  log.scrollTop = log.scrollHeight;
+}
+function closeWS() { if (ws) { ws.onclose = null; ws.close(); ws = null; } $("wsState").textContent = "未连接"; $("wsConnect").textContent = "连接"; }
+function toggleWS() {
+  if (ws) return closeWS();
+  const url = location.origin.replace(/^http/, "ws") + builtPath();
+  wsLog("连接 " + url);
+  ws = new WebSocket(url);
+  $("wsState").textContent = "连接中…"; $("wsConnect").textContent = "断开";
+  ws.onopen = () => { $("wsState").textContent = "已连接"; };
+  ws.onmessage = (ev) => { let d = ev.data; try { d = JSON.stringify(JSON.parse(d)); } catch {} wsLog("← " + d); };
+  ws.onerror = () => wsLog("连接出错。常见原因：未登录、Origin 不符、接口还是占位（浏览器不提供握手失败的原因）");
+  ws.onclose = (ev) => { wsLog(`关闭 code=${ev.code}${ev.reason ? " reason=" + ev.reason : ""}`); ws = null; $("wsState").textContent = "已断开"; $("wsConnect").textContent = "连接"; };
+}
+
+// ---------- 会话 ----------
+async function refreshSession() {
+  let ok = false;
+  try { ok = (await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin" })).ok; } catch {}
+  $("sessDot").className = "dot " + (ok ? "ok" : "err");
+  $("sessText").textContent = ok ? "已登录" : "未登录";
+  $("loginRow").style.display = ok ? "none" : "";
+  $("logoutRow").style.display = ok ? "" : "none";
+  try {
+    const st = await (await fetch("/api/v1/setup/status", { cache: "no-store" })).json();
+    $("ver").textContent = "v" + st.version;
+    const db = st.database?.ready ? ` · ${st.database.driver}` : "";
+    $("initText").textContent = (st.initialized ? "已初始化" : "未初始化：先调「完成初始化」") + db;
+  } catch {}
+}
+async function login() {
+  const res = await fetch("/api/v1/auth/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("pw").value }) });
+  $("pw").value = "";
+  if (!res.ok) { let msg = res.status + ""; try { msg = (await res.json()).error.message; } catch {} alert("登录失败：" + msg); }
+  refreshSession();
+}
+async function logout() { await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" }); refreshSession(); }
+
+// ---------- 历史 ----------
+function addHistory(h) {
+  const list = store.get("history", []);
+  list.unshift({ ...h, at: Date.now() });
+  store.set("history", list.slice(0, 30));
+  renderHistory();
+}
+function renderHistory() {
+  const box = $("history"); box.replaceChildren();
+  const list = store.get("history", []);
+  if (!list.length) return box.append(el("div", "placeholder", "还没有请求"));
+  for (const h of list) {
+    const [method] = h.key.split(" ");
+    const row = el("div", "hrow");
+    row.append(el("span", "status s" + String(h.status).charAt(0), String(h.status)), el("span", "m " + method, method), el("span", "p", h.path), el("span", "hint", new Date(h.at).toLocaleTimeString()));
+    row.onclick = () => { const r = routes.find((x) => keyOf(x) === h.key); if (r) select(r, h); };
+    box.append(row);
+  }
+}
+
+// ---------- 事件 ----------
+$("q").oninput = renderNav;
+for (const c of $("filters").querySelectorAll(".chip")) c.onclick = () => {
+  filter = c.dataset.f;
+  for (const x of $("filters").querySelectorAll(".chip")) x.classList.toggle("on", x === c);
+  renderNav();
+};
+for (const t of $("reqTabs").querySelectorAll(".tab")) t.onclick = () => {
+  reqTab = t.dataset.t;
+  for (const x of $("reqTabs").querySelectorAll(".tab")) x.classList.toggle("on", x === t);
+  renderReq();
+};
+for (const t of $("resTabs").querySelectorAll(".tab")) t.onclick = () => setResTab(t.dataset.t);
+$("body").oninput = () => { store.set("body:" + keyOf(current), $("body").value); renderReq(); };
+$("body").onkeydown = (e) => { if (e.key === "Tab") { e.preventDefault(); const t = e.target; t.setRangeText("  ", t.selectionStart, t.selectionEnd, "end"); } };
+$("fmt").onclick = () => { try { $("body").value = JSON.stringify(JSON.parse($("body").value), null, 2); renderReq(); } catch (e) { alert("不是合法 JSON：" + e.message); } };
+$("resetBody").onclick = () => { $("body").value = exampleBody(current); store.set("body:" + keyOf(current), $("body").value); renderReq(); };
+$("send").onclick = send;
+$("copyPath").onclick = () => navigator.clipboard.writeText(builtPath());
+$("copyReq").onclick = () => navigator.clipboard.writeText($("reqCode").textContent);
+$("copyRes").onclick = () => navigator.clipboard.writeText($("resCode").textContent);
+$("clearHist").onclick = () => { store.set("history", []); renderHistory(); };
+$("login").onclick = login;
+$("pw").onkeydown = (e) => { if (e.key === "Enter") login(); };
+$("logout").onclick = logout;
+$("wsConnect").onclick = toggleWS;
+$("wsClear").onclick = () => { $("wsLog").textContent = ""; };
+$("wsSend").onclick = () => { if (ws?.readyState === 1) { ws.send($("wsMsg").value); wsLog("→ " + $("wsMsg").value); $("wsMsg").value = ""; } };
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); send(); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("q").focus(); $("q").select(); }
+});
+window.addEventListener("hashchange", () => {
+  const r = routes.find((x) => keyOf(x) === decodeURIComponent(location.hash.slice(1)));
+  if (r && (!current || keyOf(r) !== keyOf(current))) select(r, null, true);
+});
+
+load().catch((e) => $("nav").replaceChildren(el("div", "placeholder", "加载接口列表失败：" + e.message)));
+refreshSession();
+renderHistory();
+</script>
+</body>
+</html>

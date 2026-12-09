@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" font-family="Inter,'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#a3a3a3"/>
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="1199" height="279" rx="16" fill="#ffffff" stroke="#e5e5e5"/>
+  <g transform="translate(568 52) scale(2)">
+    <rect x="7" y="9" width="8" height="6" rx="1" fill="#0a0a0a"/>
+    <rect x="17" y="9" width="8" height="6" rx="1" fill="#0a0a0a" opacity="0.55"/>
+    <rect x="12" y="3" width="8" height="5" rx="1" fill="#0a0a0a" opacity="0.8"/>
+    <path d="M3 17h26l-3.6 6.2a2 2 0 0 1-1.73 1H8.33a2 2 0 0 1-1.73-1L3 17Z" fill="#0a0a0a"/>
+    <path d="M3 28.5c2.2 0 2.2-1.5 4.3-1.5s2.2 1.5 4.3 1.5 2.2-1.5 4.4-1.5 2.2 1.5 4.3 1.5 2.2-1.5 4.3-1.5 2.2 1.5 4.4 1.5" stroke="#0a0a0a" stroke-width="1.6" stroke-linecap="round" fill="none"/>
+  </g>
+  <text x="600" y="168" text-anchor="middle" font-size="52" font-weight="700" letter-spacing="-1.5" fill="#0a0a0a">DockFerry</text>
+  <text x="600" y="206" text-anchor="middle" font-size="18" fill="#525252">把 Docker 容器摆渡到代理上</text>
+  <text x="600" y="240" text-anchor="middle" font-size="13" letter-spacing="1" fill="#a3a3a3">sing-box 透明代理网关　·　按容器分流　·　分流 DNS　·　实时监控</text>
+</svg>
