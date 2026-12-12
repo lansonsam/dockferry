@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"dockferry.local/core/internal/netfetch"
 	"dockferry.local/core/internal/session"
 )
 
@@ -29,7 +31,22 @@ func newTestPanel(t *testing.T, origin, dir string) *App {
 
 func newTestServer(t *testing.T) (*App, *httptest.Server) {
 	t.Helper()
-	p := newTestPanel(t, testOrigin, t.TempDir())
+	return newServerWith(t, testConfig(t.TempDir()), dependencies{})
+}
+
+// 仅在显式注入的测试实例内允许访问 httptest 的回环地址。
+func fetchLoopback(ctx context.Context, url string, opts netfetch.Options) (*netfetch.Result, error) {
+	opts.AllowPrivate = true
+	return netfetch.Fetch(ctx, url, opts)
+}
+
+func newServerWith(t *testing.T, cfg Config, deps dependencies) (*App, *httptest.Server) {
+	t.Helper()
+	p, err := newApp(cfg, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
 	srv := httptest.NewServer(p.Handler())
 	t.Cleanup(srv.Close)
 	return p, srv
@@ -37,6 +54,14 @@ func newTestServer(t *testing.T) (*App, *httptest.Server) {
 
 // request issues a request and returns the response after reading the body.
 func request(t *testing.T, method, url, body, cookie string) *http.Response {
+	t.Helper()
+	if cookie != "" {
+		cookie = session.CookieName + "=" + cookie
+	}
+	return requestCookies(t, method, url, body, cookie)
+}
+
+func requestCookies(t *testing.T, method, url, body, cookie string) *http.Response {
 	t.Helper()
 	var rdr *strings.Reader
 	if body == "" {
@@ -53,7 +78,7 @@ func request(t *testing.T, method, url, body, cookie string) *http.Response {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if cookie != "" {
-		req.Header.Set("Cookie", session.CookieName+"="+cookie)
+		req.Header.Set("Cookie", cookie)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -109,10 +134,28 @@ func sessionCookieValue(t *testing.T, resp *http.Response) string {
 	return ""
 }
 
+func claimSetup(t *testing.T, base string) string {
+	t.Helper()
+	resp := post(t, base+"/api/v1/setup/claim", "", "")
+	defer resp.Body.Close()
+	for _, c := range resp.Cookies() {
+		if c.Name == "dockferry_setup" && c.HttpOnly && c.SameSite == http.SameSiteStrictMode && c.Path == "/api/v1/setup" && c.MaxAge > 0 && c.Value != "" {
+			return c.Name + "=" + c.Value
+		}
+	}
+	t.Fatalf("未领取初始化凭证，状态码 %d", resp.StatusCode)
+	return ""
+}
+
+func submitSetup(t *testing.T, base, body, credential string) *http.Response {
+	t.Helper()
+	return requestCookies(t, http.MethodPost, base+"/api/v1/setup/complete", body, credential)
+}
+
 // setupAdmin completes initialisation and returns a session cookie.
 func setupAdmin(t *testing.T, base string) string {
 	t.Helper()
-	resp := post(t, base+"/api/v1/setup/complete", `{"password":"first-password"}`, "")
+	resp := submitSetup(t, base, `{"password":"first-password"}`, claimSetup(t, base))
 	cookie := sessionCookieValue(t, resp)
 	var body map[string]any
 	decode(t, resp, &body)
@@ -263,12 +306,40 @@ func TestLoginBeforeInit(t *testing.T) {
 
 func TestSetupCompleteValidation(t *testing.T) {
 	_, srv := newTestServer(t)
-	errorCode(t, post(t, srv.URL+"/api/v1/setup/complete", `{"password":"short"}`, ""),
+	errorCode(t, submitSetup(t, srv.URL, `{"password":"short"}`, claimSetup(t, srv.URL)),
 		http.StatusBadRequest, "VALIDATION_FAILED")
+}
+
+func TestSetupBrowserOwnership(t *testing.T) {
+	_, srv := newTestServer(t)
+	const body = `{"password":"first-password"}`
+	errorCode(t, submitSetup(t, srv.URL, body, ""), 403, "SETUP_TOKEN_REQUIRED")
+	owner := claimSetup(t, srv.URL)
+	errorCode(t, post(t, srv.URL+"/api/v1/setup/claim", "", ""), 423, "SETUP_IN_PROGRESS")
+	for _, cookie := range []string{"", "dockferry_setup=wrong"} {
+		errorCode(t, submitSetup(t, srv.URL, body, cookie), 423, "SETUP_IN_PROGRESS")
+	}
+	refreshed := requestCookies(t, "POST", srv.URL+"/api/v1/setup/claim", "", owner)
+	refreshed.Body.Close()
+	if refreshed.StatusCode != 200 {
+		t.Fatal("原浏览器刷新失败")
+	}
+	resp := submitSetup(t, srv.URL, body, owner)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal("原浏览器提交失败")
+	}
+	for _, c := range resp.Cookies() {
+		if c.Name == "dockferry_setup" && c.MaxAge < 0 {
+			return
+		}
+	}
+	t.Fatal("成功后未清理初始化凭证")
 }
 
 func TestSetupCompleteConcurrent(t *testing.T) {
 	_, srv := newTestServer(t)
+	owner := claimSetup(t, srv.URL)
 	const n = 20
 	statuses := make([]int, n)
 	var wg sync.WaitGroup
@@ -282,6 +353,7 @@ func TestSetupCompleteConcurrent(t *testing.T) {
 				return
 			}
 			req.Header.Set("Origin", testOrigin)
+			req.Header.Set("Cookie", owner)
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -313,7 +385,7 @@ func TestSetupCompleteConcurrent(t *testing.T) {
 
 func TestSessionCookieAttributes(t *testing.T) {
 	_, srv := newTestServer(t)
-	resp := post(t, srv.URL+"/api/v1/setup/complete", `{"password":"a-good-password"}`, "")
+	resp := submitSetup(t, srv.URL, `{"password":"a-good-password"}`, claimSetup(t, srv.URL))
 	var found *http.Cookie
 	for _, c := range resp.Cookies() {
 		if c.Name == session.CookieName {
@@ -337,6 +409,15 @@ func TestSessionCookieAttributes(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/setup/complete", strings.NewReader(`{"password":"a-good-password"}`))
 	req.Header.Set("Origin", "https://panel.example")
 	req.Header.Set("Content-Type", "application/json")
+	claim := httptest.NewRequest(http.MethodPost, "/api/v1/setup/claim", nil)
+	claim.Header.Set("Origin", "https://panel.example")
+	claimed := httptest.NewRecorder()
+	secure.Handler().ServeHTTP(claimed, claim)
+	cookies := claimed.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatal("HTTPS 初始化凭证缺少 Secure")
+	}
+	req.AddCookie(cookies[0])
 	secure.Handler().ServeHTTP(rec, req)
 	if !strings.Contains(rec.Header().Get("Set-Cookie"), "Secure") {
 		t.Fatalf("https cookie missing Secure: %s", rec.Header().Get("Set-Cookie"))

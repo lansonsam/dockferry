@@ -8,396 +8,194 @@ import (
 	"dockferry.local/core/internal/api/config"
 	"dockferry.local/core/internal/api/rulesets"
 	"dockferry.local/core/internal/api/snapshots"
-	"dockferry.local/core/internal/api/subscriptions"
-	"dockferry.local/core/internal/netfetch"
 	"dockferry.local/core/internal/store"
 )
 
-// rulesetFetch 是规则集刷新使用的远程拉取实现，生产上就是 netfetch.Fetch。
-// 集成测试在同一个包里把它换成强制 AllowPrivate 的包装——验收服务跑在 loopback，
-// 否则会被 SSRF 私网政策拦截。非并发替换，测试结束后必须还原。
-var rulesetFetch = netfetch.Fetch
+// resourceStore 统一适配资源模块，调用方仍只接收各自定义的窄接口。
+// 初始化可能提交或撤销数据库选择，因此每次操作都要从 Manager 重新取连接。
+type resourceStore struct{ mgr *store.Manager }
 
-// subscriptionFetch 是订阅刷新的远程拉取实现：生产固定用 netfetch 的默认出站政策。
-// 集成测试在创建 App 前替换它（验收服务跑在 loopback，需要 AllowPrivate 的替身），
-// 测试进程内串行替换和还原，不存在并发读写。
-var subscriptionFetch subscriptions.Fetcher = netfetch.Fetch
-
-// nodesStore 适配 nodes.Store：数据库在完成初始化后才存在，
-// 所以每次请求时才向 Manager 取当前连接。初始化向导里数据库可以更换（Commit/Rollback），
-// 延迟解析保证模块始终用到最新连接。
-type nodesStore struct {
-	mgr *store.Manager
-}
-
-func (s nodesStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
+func currentDB(mgr *store.Manager) (*store.DB, error) {
+	db := mgr.DB()
 	if db == nil {
 		return nil, store.ErrUnavailable
 	}
 	return db, nil
 }
 
-func (s nodesStore) ListNodes(ctx context.Context) ([]store.Node, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListNodes(ctx)
-}
-
-func (s nodesStore) GetNode(ctx context.Context, id string) (store.Node, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Node{}, err
-	}
-	return db.GetNode(ctx, id)
-}
-
-func (s nodesStore) CreateNode(ctx context.Context, in store.NewNode) (store.Node, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Node{}, 0, err
-	}
-	return db.CreateNode(ctx, in)
-}
-
-func (s nodesStore) UpdateNode(ctx context.Context, id string, expect store.Node, in store.NewNode) (store.Node, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Node{}, 0, err
-	}
-	return db.UpdateNode(ctx, id, expect, in)
-}
-
-func (s nodesStore) DeleteNode(ctx context.Context, id string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.DeleteNode(ctx, id)
-}
-
-// rulesetsStore 适配 rulesets.Store，延迟解析数据库连接（同 nodesStore）。
-type rulesetsStore struct {
-	mgr *store.Manager
-}
-
-func (s rulesetsStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
-func (s rulesetsStore) ListRulesets(ctx context.Context) ([]store.Ruleset, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListRulesets(ctx)
-}
-
-func (s rulesetsStore) GetRuleset(ctx context.Context, id string) (store.Ruleset, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Ruleset{}, err
-	}
-	return db.GetRuleset(ctx, id)
-}
-
-func (s rulesetsStore) CreateRuleset(ctx context.Context, in store.NewRuleset) (store.Ruleset, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Ruleset{}, 0, err
-	}
-	return db.CreateRuleset(ctx, in)
-}
-
-func (s rulesetsStore) UpdateRuleset(ctx context.Context, id string, expect store.Ruleset, in store.NewRuleset) (store.Ruleset, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Ruleset{}, 0, err
-	}
-	return db.UpdateRuleset(ctx, id, expect, in)
-}
-
-func (s rulesetsStore) DeleteRuleset(ctx context.Context, id string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.DeleteRuleset(ctx, id)
-}
-
-func (s rulesetsStore) UpdateRulesetRefresh(ctx context.Context, expected store.Ruleset, content []byte, entries int) (store.Ruleset, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Ruleset{}, 0, err
-	}
-	return db.UpdateRulesetRefresh(ctx, expected, content, entries)
-}
-
-func (s rulesetsStore) RulesetUsage(ctx context.Context) (map[string]int, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.RulesetUsage(ctx)
-}
-
-// settingsStore 适配 settings.Store，延迟解析数据库连接（同 nodesStore）。
-type settingsStore struct {
-	mgr *store.Manager
-}
-
-func (s settingsStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
-func (s settingsStore) GetSettings(ctx context.Context, key string) ([]byte, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.GetSettings(ctx, key)
-}
-
-func (s settingsStore) UpdateSettings(ctx context.Context, key string, defaults []byte, summary string, merge func([]byte) ([]byte, error)) ([]byte, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, 0, err
-	}
-	return db.UpdateSettings(ctx, key, defaults, summary, merge)
-}
-
-// groupsStore 适配 groups.Store，延迟解析同 nodesStore。
-type groupsStore struct {
-	mgr *store.Manager
-}
-
-func (s groupsStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
-func (s groupsStore) ListGroups(ctx context.Context) ([]store.Group, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListGroups(ctx)
-}
-
-func (s groupsStore) GetGroup(ctx context.Context, id string) (store.Group, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Group{}, err
-	}
-	return db.GetGroup(ctx, id)
-}
-
-func (s groupsStore) CreateGroup(ctx context.Context, in store.NewGroup) (store.Group, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Group{}, 0, err
-	}
-	return db.CreateGroup(ctx, in)
-}
-
-func (s groupsStore) UpdateGroup(ctx context.Context, id string, expect store.Group, in store.NewGroup) (store.Group, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Group{}, 0, err
-	}
-	return db.UpdateGroup(ctx, id, expect, in)
-}
-
-func (s groupsStore) DeleteGroup(ctx context.Context, id string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.DeleteGroup(ctx, id)
-}
-
-func (s groupsStore) ReorderGroups(ctx context.Context, ids []string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.ReorderGroups(ctx, ids)
-}
-
-// rulesStore 适配 rules.Store：除了规则读写，还暴露策略组列表供 /rules/test 展开出站链。
-type rulesStore struct {
-	mgr *store.Manager
-}
-
-func (s rulesStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
-func (s rulesStore) ListRules(ctx context.Context) ([]store.Rule, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListRules(ctx)
-}
-
-func (s rulesStore) GetRule(ctx context.Context, id string) (store.Rule, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Rule{}, err
-	}
-	return db.GetRule(ctx, id)
-}
-
-func (s rulesStore) CreateRule(ctx context.Context, in store.NewRule) (store.Rule, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Rule{}, 0, err
-	}
-	return db.CreateRule(ctx, in)
-}
-
-func (s rulesStore) UpdateRule(ctx context.Context, id string, expect store.Rule, in store.NewRule) (store.Rule, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Rule{}, 0, err
-	}
-	return db.UpdateRule(ctx, id, expect, in)
-}
-
-func (s rulesStore) DeleteRule(ctx context.Context, id string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.DeleteRule(ctx, id)
-}
-
-func (s rulesStore) ReorderRules(ctx context.Context, ids []string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.ReorderRules(ctx, ids)
-}
-
-// RulesetContentsByTags 暴露规则集缓存内容供 /rules/test 本地展开 geosite/geoip/rule_set。
-func (s rulesStore) RulesetContentsByTags(ctx context.Context, tags []string) (map[string]store.RulesetCache, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.RulesetContentsByTags(ctx, tags)
-}
-
-func (s rulesStore) ListGroups(ctx context.Context) ([]store.Group, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListGroups(ctx)
-}
-
-func (s nodesStore) InsertImportedNodes(ctx context.Context, nodes []store.NewNode) (int, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, 0, err
-	}
-	return db.InsertImportedNodes(ctx, nodes)
-}
-
-// subscriptionsStore 适配 subscriptions.Store，同样延迟解析数据库连接。
-type subscriptionsStore struct {
-	mgr *store.Manager
-}
-
-func (s subscriptionsStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
-func (s subscriptionsStore) ListSubscriptions(ctx context.Context) ([]store.Subscription, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListSubscriptions(ctx)
-}
-
-func (s subscriptionsStore) GetSubscription(ctx context.Context, id string) (store.Subscription, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Subscription{}, err
-	}
-	return db.GetSubscription(ctx, id)
-}
-
-func (s subscriptionsStore) SubscriptionHistory(ctx context.Context, id string, limit int) ([]store.SubHistoryEntry, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.SubscriptionHistory(ctx, id, limit)
-}
-
-func (s subscriptionsStore) CreateSubscription(ctx context.Context, in store.NewSubscription) (store.Subscription, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Subscription{}, 0, err
-	}
-	return db.CreateSubscription(ctx, in)
-}
-
-func (s subscriptionsStore) UpdateSubscription(ctx context.Context, id string, in store.NewSubscription) (store.Subscription, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.Subscription{}, 0, err
-	}
-	return db.UpdateSubscription(ctx, id, in)
-}
-
-func (s subscriptionsStore) DeleteSubscription(ctx context.Context, id string) (int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return 0, err
-	}
-	return db.DeleteSubscription(ctx, id)
-}
-
-func (s subscriptionsStore) RecordRefresh(ctx context.Context, id string, ok bool, nodeCount int, message string) error {
-	db, err := s.db()
+func execDB(mgr *store.Manager, fn func(*store.DB) error) error {
+	db, err := currentDB(mgr)
 	if err != nil {
 		return err
 	}
-	return db.RecordRefresh(ctx, id, ok, nodeCount, message)
+	return fn(db)
 }
 
-func (s subscriptionsStore) ReplaceSubscriptionNodes(ctx context.Context, id string, nodes []store.NewNode, usage json.RawMessage) (int, int64, error) {
-	db, err := s.db()
+func withDB[T any](mgr *store.Manager, fn func(*store.DB) (T, error)) (T, error) {
+	db, err := currentDB(mgr)
 	if err != nil {
-		return 0, 0, err
+		var zero T
+		return zero, err
 	}
-	return db.ReplaceSubscriptionNodes(ctx, id, nodes, usage)
+	return fn(db)
+}
+
+func withRevision[T any](mgr *store.Manager, fn func(*store.DB) (T, int64, error)) (T, int64, error) {
+	db, err := currentDB(mgr)
+	if err != nil {
+		var zero T
+		return zero, 0, err
+	}
+	return fn(db)
+}
+
+func (s resourceStore) ListNodes(ctx context.Context) ([]store.Node, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]store.Node, error) { return db.ListNodes(ctx) })
+}
+
+func (s resourceStore) GetNode(ctx context.Context, id string) (store.Node, error) {
+	return withDB(s.mgr, func(db *store.DB) (store.Node, error) { return db.GetNode(ctx, id) })
+}
+
+func (s resourceStore) CreateNode(ctx context.Context, in store.NewNode) (store.Node, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Node, int64, error) { return db.CreateNode(ctx, in) })
+}
+
+func (s resourceStore) UpdateNode(ctx context.Context, id string, expect store.Node, in store.NewNode) (store.Node, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Node, int64, error) { return db.UpdateNode(ctx, id, expect, in) })
+}
+
+func (s resourceStore) DeleteNode(ctx context.Context, id string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteNode(ctx, id) })
+}
+
+func (s resourceStore) ListRulesets(ctx context.Context) ([]store.Ruleset, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]store.Ruleset, error) { return db.ListRulesets(ctx) })
+}
+
+func (s resourceStore) GetRuleset(ctx context.Context, id string) (store.Ruleset, error) {
+	return withDB(s.mgr, func(db *store.DB) (store.Ruleset, error) { return db.GetRuleset(ctx, id) })
+}
+
+func (s resourceStore) CreateRuleset(ctx context.Context, in store.NewRuleset) (store.Ruleset, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Ruleset, int64, error) { return db.CreateRuleset(ctx, in) })
+}
+
+func (s resourceStore) UpdateRuleset(ctx context.Context, id string, expect store.Ruleset, in store.NewRuleset) (store.Ruleset, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Ruleset, int64, error) { return db.UpdateRuleset(ctx, id, expect, in) })
+}
+
+func (s resourceStore) DeleteRuleset(ctx context.Context, id string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteRuleset(ctx, id) })
+}
+
+func (s resourceStore) UpdateRulesetRefresh(ctx context.Context, expected store.Ruleset, content []byte, entries int) (store.Ruleset, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Ruleset, int64, error) {
+		return db.UpdateRulesetRefresh(ctx, expected, content, entries)
+	})
+}
+
+func (s resourceStore) RulesetUsage(ctx context.Context) (map[string]int, error) {
+	return withDB(s.mgr, func(db *store.DB) (map[string]int, error) { return db.RulesetUsage(ctx) })
+}
+
+func (s resourceStore) GetSettings(ctx context.Context, key string) ([]byte, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]byte, error) { return db.GetSettings(ctx, key) })
+}
+
+func (s resourceStore) UpdateSettings(ctx context.Context, key string, defaults []byte, summary string, merge func([]byte) ([]byte, error)) ([]byte, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) ([]byte, int64, error) {
+		return db.UpdateSettings(ctx, key, defaults, summary, merge)
+	})
+}
+
+func (s resourceStore) ListGroups(ctx context.Context) ([]store.Group, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]store.Group, error) { return db.ListGroups(ctx) })
+}
+
+func (s resourceStore) GetGroup(ctx context.Context, id string) (store.Group, error) {
+	return withDB(s.mgr, func(db *store.DB) (store.Group, error) { return db.GetGroup(ctx, id) })
+}
+
+func (s resourceStore) CreateGroup(ctx context.Context, in store.NewGroup) (store.Group, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Group, int64, error) { return db.CreateGroup(ctx, in) })
+}
+
+func (s resourceStore) UpdateGroup(ctx context.Context, id string, expect store.Group, in store.NewGroup) (store.Group, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Group, int64, error) { return db.UpdateGroup(ctx, id, expect, in) })
+}
+
+func (s resourceStore) DeleteGroup(ctx context.Context, id string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteGroup(ctx, id) })
+}
+
+func (s resourceStore) ReorderGroups(ctx context.Context, ids []string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.ReorderGroups(ctx, ids) })
+}
+
+func (s resourceStore) ListRules(ctx context.Context) ([]store.Rule, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]store.Rule, error) { return db.ListRules(ctx) })
+}
+
+func (s resourceStore) GetRule(ctx context.Context, id string) (store.Rule, error) {
+	return withDB(s.mgr, func(db *store.DB) (store.Rule, error) { return db.GetRule(ctx, id) })
+}
+
+func (s resourceStore) CreateRule(ctx context.Context, in store.NewRule) (store.Rule, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Rule, int64, error) { return db.CreateRule(ctx, in) })
+}
+
+func (s resourceStore) UpdateRule(ctx context.Context, id string, expect store.Rule, in store.NewRule) (store.Rule, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Rule, int64, error) { return db.UpdateRule(ctx, id, expect, in) })
+}
+
+func (s resourceStore) DeleteRule(ctx context.Context, id string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteRule(ctx, id) })
+}
+
+func (s resourceStore) ReorderRules(ctx context.Context, ids []string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.ReorderRules(ctx, ids) })
+}
+
+// RulesetContentsByTags 暴露规则集缓存内容供 /rules/test 本地展开 geosite/geoip/rule_set。
+func (s resourceStore) RulesetContentsByTags(ctx context.Context, tags []string) (map[string]store.RulesetCache, error) {
+	return withDB(s.mgr, func(db *store.DB) (map[string]store.RulesetCache, error) { return db.RulesetContentsByTags(ctx, tags) })
+}
+
+func (s resourceStore) InsertImportedNodes(ctx context.Context, nodes []store.NewNode) (int, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (int, int64, error) { return db.InsertImportedNodes(ctx, nodes) })
+}
+
+func (s resourceStore) ListSubscriptions(ctx context.Context) ([]store.Subscription, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]store.Subscription, error) { return db.ListSubscriptions(ctx) })
+}
+
+func (s resourceStore) GetSubscription(ctx context.Context, id string) (store.Subscription, error) {
+	return withDB(s.mgr, func(db *store.DB) (store.Subscription, error) { return db.GetSubscription(ctx, id) })
+}
+
+func (s resourceStore) SubscriptionHistory(ctx context.Context, id string, limit int) ([]store.SubHistoryEntry, error) {
+	return withDB(s.mgr, func(db *store.DB) ([]store.SubHistoryEntry, error) { return db.SubscriptionHistory(ctx, id, limit) })
+}
+
+func (s resourceStore) CreateSubscription(ctx context.Context, in store.NewSubscription) (store.Subscription, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Subscription, int64, error) { return db.CreateSubscription(ctx, in) })
+}
+
+func (s resourceStore) UpdateSubscription(ctx context.Context, id string, in store.NewSubscription) (store.Subscription, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Subscription, int64, error) { return db.UpdateSubscription(ctx, id, in) })
+}
+
+func (s resourceStore) DeleteSubscription(ctx context.Context, id string) (int64, error) {
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteSubscription(ctx, id) })
+}
+
+func (s resourceStore) RecordRefresh(ctx context.Context, id string, ok bool, nodeCount int, message string) error {
+	return execDB(s.mgr, func(db *store.DB) error { return db.RecordRefresh(ctx, id, ok, nodeCount, message) })
+}
+
+func (s resourceStore) ReplaceSubscriptionNodes(ctx context.Context, id string, nodes []store.NewNode, usage json.RawMessage) (int, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (int, int64, error) { return db.ReplaceSubscriptionNodes(ctx, id, nodes, usage) })
 }
 
 // configStore 适配 config.Database：同样延迟解析连接。
@@ -407,59 +205,15 @@ type configStore struct {
 }
 
 func (s configStore) Conn(ctx context.Context) (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
+	return currentDB(s.mgr)
 }
 
-func (s nodesStore) UpdateNodeLatency(ctx context.Context, id string, latencyMs, testedAt int64) (bool, error) {
-	db, err := s.db()
-	if err != nil {
-		return false, err
-	}
-	return db.UpdateNodeLatency(ctx, id, latencyMs, testedAt)
+func (s resourceStore) UpdateNodeLatency(ctx context.Context, id string, latencyMs, testedAt int64) (bool, error) {
+	return withDB(s.mgr, func(db *store.DB) (bool, error) { return db.UpdateNodeLatency(ctx, id, latencyMs, testedAt) })
 }
 
-func (s nodesStore) GetSettings(ctx context.Context, key string) ([]byte, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.GetSettings(ctx, key)
-}
-
-func (s groupsStore) UpdateGroupSelected(ctx context.Context, id, member string) (bool, error) {
-	db, err := s.db()
-	if err != nil {
-		return false, err
-	}
-	return db.UpdateGroupSelected(ctx, id, member)
-}
-
-func (s groupsStore) ListNodes(ctx context.Context) ([]store.Node, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.ListNodes(ctx)
-}
-
-func (s groupsStore) UpdateNodeLatency(ctx context.Context, id string, latencyMs, testedAt int64) (bool, error) {
-	db, err := s.db()
-	if err != nil {
-		return false, err
-	}
-	return db.UpdateNodeLatency(ctx, id, latencyMs, testedAt)
-}
-
-func (s groupsStore) GetSettings(ctx context.Context, key string) ([]byte, error) {
-	db, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.GetSettings(ctx, key)
+func (s resourceStore) UpdateGroupSelected(ctx context.Context, id, member string) (bool, error) {
+	return withDB(s.mgr, func(db *store.DB) (bool, error) { return db.UpdateGroupSelected(ctx, id, member) })
 }
 
 // configApplier 适配 snapshots.Applier：类型跨模块转换（snapshots.SnapshotMeta 与
@@ -487,16 +241,8 @@ type geoRefresher struct {
 	mod *rulesets.Module
 }
 
-func (g geoRefresher) db() (*store.DB, error) {
-	db := g.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
 func (g geoRefresher) GeoRulesets(ctx context.Context) ([]store.Ruleset, error) {
-	db, err := g.db()
+	db, err := currentDB(g.mgr)
 	if err != nil {
 		return nil, err
 	}
@@ -518,11 +264,7 @@ func (g geoRefresher) GeoRulesets(ctx context.Context) ([]store.Ruleset, error) 
 }
 
 func (g geoRefresher) RulesetContentSizes(ctx context.Context) (map[string]int64, error) {
-	db, err := g.db()
-	if err != nil {
-		return nil, err
-	}
-	return db.RulesetContentSizes(ctx)
+	return withDB(g.mgr, func(db *store.DB) (map[string]int64, error) { return db.RulesetContentSizes(ctx) })
 }
 
 func (g geoRefresher) RefreshOne(ctx context.Context, id string) (int, error) {
@@ -533,25 +275,13 @@ func (g geoRefresher) RefreshOne(ctx context.Context, id string) (int, error) {
 type trafficStore struct{ mgr *store.Manager }
 
 func (s trafficStore) AddTraffic(ctx context.Context, rows []store.TrafficDelta) error {
-	db := s.mgr.DB()
-	if db == nil {
-		return store.ErrUnavailable
-	}
-	return db.AddTraffic(ctx, rows)
+	return execDB(s.mgr, func(db *store.DB) error { return db.AddTraffic(ctx, rows) })
 }
 
 func (s trafficStore) PruneTraffic(ctx context.Context, before int64) (int64, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return 0, store.ErrUnavailable
-	}
-	return db.PruneTraffic(ctx, before)
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.PruneTraffic(ctx, before) })
 }
 
 func (s trafficStore) TrafficHistory(ctx context.Context, dimension string, from, to int64) ([]store.TrafficRow, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db.TrafficHistory(ctx, dimension, from, to)
+	return withDB(s.mgr, func(db *store.DB) ([]store.TrafficRow, error) { return db.TrafficHistory(ctx, dimension, from, to) })
 }

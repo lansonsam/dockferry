@@ -16,6 +16,7 @@ async function serverFetch(path: string, init?: RequestInit) {
   return data;
 }
 
+export const setupClaim = () => serverFetch("/api/mock/setup/claim", { method: "POST" });
 export const setupStatus = () => serverFetch("/api/mock/setup/status");
 
 export async function setupCheck(): Promise<EnvCheck[]> {

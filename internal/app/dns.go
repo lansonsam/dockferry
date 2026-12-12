@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"dockferry.local/core/internal/eventbus"
-	"dockferry.local/core/internal/netfetch"
 	"dockferry.local/core/internal/platform/dnsfront"
 	"dockferry.local/core/internal/store"
 )
@@ -24,122 +23,78 @@ import (
 // 前端的记录 / 设置 / 规则在 config.applied 后从已应用修订重新加载（应用后生效）；
 // 过滤列表由 dns/filters 模块写入后直接通知前端重载（立即生效）。
 
-// dnsFetch 是过滤列表的远程拉取实现（生产为 netfetch.Fetch）；集成测试替换成允许 loopback 的包装。
-var dnsFetch = netfetch.Fetch
-
 // dnsStore 适配 dns/servers、rules、records、filters 四个模块的 Store 和 dnsfront.Loader，
-// 延迟解析数据库连接（同 nodesStore）。
+// 延迟解析数据库连接（同 resourceStore）。
 type dnsStore struct {
 	mgr *store.Manager
 }
 
-func (s dnsStore) db() (*store.DB, error) {
-	db := s.mgr.DB()
-	if db == nil {
-		return nil, store.ErrUnavailable
-	}
-	return db, nil
-}
-
-func withDB[T any](s dnsStore, fn func(*store.DB) (T, error)) (T, error) {
-	db, err := s.db()
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	return fn(db)
-}
-
 func (s dnsStore) ListDNSServers(ctx context.Context) ([]store.DNSServer, error) {
-	return withDB(s, func(db *store.DB) ([]store.DNSServer, error) { return db.ListDNSServers(ctx) })
+	return withDB(s.mgr, func(db *store.DB) ([]store.DNSServer, error) { return db.ListDNSServers(ctx) })
 }
 
 func (s dnsStore) GetDNSServer(ctx context.Context, id string) (store.DNSServer, error) {
-	return withDB(s, func(db *store.DB) (store.DNSServer, error) { return db.GetDNSServer(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (store.DNSServer, error) { return db.GetDNSServer(ctx, id) })
 }
 
 func (s dnsStore) CreateDNSServer(ctx context.Context, in store.NewDNSServer) (store.DNSServer, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.DNSServer{}, 0, err
-	}
-	return db.CreateDNSServer(ctx, in)
+	return withRevision(s.mgr, func(db *store.DB) (store.DNSServer, int64, error) { return db.CreateDNSServer(ctx, in) })
 }
 
 func (s dnsStore) UpdateDNSServer(ctx context.Context, id string, expect store.DNSServer, in store.NewDNSServer) (store.DNSServer, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.DNSServer{}, 0, err
-	}
-	return db.UpdateDNSServer(ctx, id, expect, in)
+	return withRevision(s.mgr, func(db *store.DB) (store.DNSServer, int64, error) { return db.UpdateDNSServer(ctx, id, expect, in) })
 }
 
 func (s dnsStore) DeleteDNSServer(ctx context.Context, id string) (int64, error) {
-	return withDB(s, func(db *store.DB) (int64, error) { return db.DeleteDNSServer(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteDNSServer(ctx, id) })
 }
 
 func (s dnsStore) ListDNSRules(ctx context.Context) ([]store.DNSRule, error) {
-	return withDB(s, func(db *store.DB) ([]store.DNSRule, error) { return db.ListDNSRules(ctx) })
+	return withDB(s.mgr, func(db *store.DB) ([]store.DNSRule, error) { return db.ListDNSRules(ctx) })
 }
 
 func (s dnsStore) GetDNSRule(ctx context.Context, id string) (store.DNSRule, error) {
-	return withDB(s, func(db *store.DB) (store.DNSRule, error) { return db.GetDNSRule(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (store.DNSRule, error) { return db.GetDNSRule(ctx, id) })
 }
 
 func (s dnsStore) CreateDNSRule(ctx context.Context, in store.NewDNSRule) (store.DNSRule, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.DNSRule{}, 0, err
-	}
-	return db.CreateDNSRule(ctx, in)
+	return withRevision(s.mgr, func(db *store.DB) (store.DNSRule, int64, error) { return db.CreateDNSRule(ctx, in) })
 }
 
 func (s dnsStore) UpdateDNSRule(ctx context.Context, id string, expect store.DNSRule, in store.NewDNSRule) (store.DNSRule, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.DNSRule{}, 0, err
-	}
-	return db.UpdateDNSRule(ctx, id, expect, in)
+	return withRevision(s.mgr, func(db *store.DB) (store.DNSRule, int64, error) { return db.UpdateDNSRule(ctx, id, expect, in) })
 }
 
 func (s dnsStore) DeleteDNSRule(ctx context.Context, id string) (int64, error) {
-	return withDB(s, func(db *store.DB) (int64, error) { return db.DeleteDNSRule(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteDNSRule(ctx, id) })
 }
 
 func (s dnsStore) ReorderDNSRules(ctx context.Context, ids []string) (int64, error) {
-	return withDB(s, func(db *store.DB) (int64, error) { return db.ReorderDNSRules(ctx, ids) })
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.ReorderDNSRules(ctx, ids) })
 }
 
 func (s dnsStore) ListDNSRecords(ctx context.Context) ([]store.DNSRecord, error) {
-	return withDB(s, func(db *store.DB) ([]store.DNSRecord, error) { return db.ListDNSRecords(ctx) })
+	return withDB(s.mgr, func(db *store.DB) ([]store.DNSRecord, error) { return db.ListDNSRecords(ctx) })
 }
 
 func (s dnsStore) GetDNSRecord(ctx context.Context, id string) (store.DNSRecord, error) {
-	return withDB(s, func(db *store.DB) (store.DNSRecord, error) { return db.GetDNSRecord(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (store.DNSRecord, error) { return db.GetDNSRecord(ctx, id) })
 }
 
 func (s dnsStore) CreateDNSRecord(ctx context.Context, in store.NewDNSRecord) (store.DNSRecord, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.DNSRecord{}, 0, err
-	}
-	return db.CreateDNSRecord(ctx, in)
+	return withRevision(s.mgr, func(db *store.DB) (store.DNSRecord, int64, error) { return db.CreateDNSRecord(ctx, in) })
 }
 
 func (s dnsStore) UpdateDNSRecord(ctx context.Context, id string, expect store.DNSRecord, in store.NewDNSRecord) (store.DNSRecord, int64, error) {
-	db, err := s.db()
-	if err != nil {
-		return store.DNSRecord{}, 0, err
-	}
-	return db.UpdateDNSRecord(ctx, id, expect, in)
+	return withRevision(s.mgr, func(db *store.DB) (store.DNSRecord, int64, error) { return db.UpdateDNSRecord(ctx, id, expect, in) })
 }
 
 func (s dnsStore) DeleteDNSRecord(ctx context.Context, id string) (int64, error) {
-	return withDB(s, func(db *store.DB) (int64, error) { return db.DeleteDNSRecord(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (int64, error) { return db.DeleteDNSRecord(ctx, id) })
 }
 
 func (s dnsStore) ImportDNSRecords(ctx context.Context, items []store.NewDNSRecord) (int, int, int64, error) {
-	db, err := s.db()
+	db, err := currentDB(s.mgr)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -147,35 +102,34 @@ func (s dnsStore) ImportDNSRecords(ctx context.Context, items []store.NewDNSReco
 }
 
 func (s dnsStore) ListDNSFilters(ctx context.Context) ([]store.DNSFilter, error) {
-	return withDB(s, func(db *store.DB) ([]store.DNSFilter, error) { return db.ListDNSFilters(ctx) })
+	return withDB(s.mgr, func(db *store.DB) ([]store.DNSFilter, error) { return db.ListDNSFilters(ctx) })
 }
 
 func (s dnsStore) GetDNSFilter(ctx context.Context, id string) (store.DNSFilter, error) {
-	return withDB(s, func(db *store.DB) (store.DNSFilter, error) { return db.GetDNSFilter(ctx, id) })
+	return withDB(s.mgr, func(db *store.DB) (store.DNSFilter, error) { return db.GetDNSFilter(ctx, id) })
 }
 
 func (s dnsStore) CreateDNSFilter(ctx context.Context, in store.NewDNSFilter) (store.DNSFilter, error) {
-	return withDB(s, func(db *store.DB) (store.DNSFilter, error) { return db.CreateDNSFilter(ctx, in) })
+	return withDB(s.mgr, func(db *store.DB) (store.DNSFilter, error) { return db.CreateDNSFilter(ctx, in) })
 }
 
 func (s dnsStore) UpdateDNSFilter(ctx context.Context, id string, expect store.DNSFilter, in store.NewDNSFilter) (store.DNSFilter, error) {
-	return withDB(s, func(db *store.DB) (store.DNSFilter, error) { return db.UpdateDNSFilter(ctx, id, expect, in) })
+	return withDB(s.mgr, func(db *store.DB) (store.DNSFilter, error) { return db.UpdateDNSFilter(ctx, id, expect, in) })
 }
 
 func (s dnsStore) DeleteDNSFilter(ctx context.Context, id string) error {
-	_, err := withDB(s, func(db *store.DB) (struct{}, error) { return struct{}{}, db.DeleteDNSFilter(ctx, id) })
-	return err
+	return execDB(s.mgr, func(db *store.DB) error { return db.DeleteDNSFilter(ctx, id) })
 }
 
 func (s dnsStore) UpdateDNSFilterRefresh(ctx context.Context, expected store.DNSFilter, content []byte, entries int) (store.DNSFilter, error) {
-	return withDB(s, func(db *store.DB) (store.DNSFilter, error) {
+	return withDB(s.mgr, func(db *store.DB) (store.DNSFilter, error) {
 		return db.UpdateDNSFilterRefresh(ctx, expected, content, entries)
 	})
 }
 
 // Filters 实现 dnsfront.Loader：已启用过滤列表的规范化内容。
 func (s dnsStore) Filters(ctx context.Context) ([][]byte, error) {
-	return withDB(s, func(db *store.DB) ([][]byte, error) { return db.EnabledDNSFilterContents(ctx) })
+	return withDB(s.mgr, func(db *store.DB) ([][]byte, error) { return db.EnabledDNSFilterContents(ctx) })
 }
 
 // Applied 实现 dnsfront.Loader：从最近一次成功应用的修订（config_revisions.source）
@@ -183,7 +137,7 @@ func (s dnsStore) Filters(ctx context.Context) ([][]byte, error) {
 // 草稿里还没应用的改动不能提前在前端生效。从未应用过时返回默认设置。
 func (s dnsStore) Applied(ctx context.Context) (dnsfront.Applied, error) {
 	out := dnsfront.Applied{Settings: dnsfront.DefaultSettings()}
-	raw, err := withDB(s, func(db *store.DB) ([]byte, error) { return db.AppliedSource(ctx) })
+	raw, err := withDB(s.mgr, func(db *store.DB) ([]byte, error) { return db.AppliedSource(ctx) })
 	if errors.Is(err, store.ErrNotFound) {
 		return out, nil
 	}

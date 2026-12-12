@@ -23,13 +23,9 @@ func TestMonitorRealSingbox(t *testing.T) {
 	if bin == "" {
 		t.Skip("DOCKFERRY_SMOKE_SINGBOX not set")
 	}
-	oldSample, oldFlush := trafficSample, trafficFlush
-	trafficSample, trafficFlush = 200*time.Millisecond, 500*time.Millisecond
-	t.Cleanup(func() { trafficSample, trafficFlush = oldSample, oldFlush })
-
-	p := newFakeKernelPanel(t, t.TempDir(), singbox.Options{Binary: bin, ClashAPI: freeLoopback(t)})
-	srv := httptest.NewServer(p.Handler())
-	t.Cleanup(srv.Close)
+	panelCfg := testConfig(t.TempDir())
+	panelCfg.Singbox = singbox.Options{Binary: bin, ClashAPI: freeLoopback(t)}
+	p, srv := newServerWith(t, panelCfg, dependencies{sample: 200 * time.Millisecond, flush: 500 * time.Millisecond})
 	cookie := setupAdmin(t, srv.URL)
 
 	mixed := freeLoopback(t)

@@ -2,21 +2,17 @@ package config
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"dockferry.local/core/internal/eventbus"
-	"dockferry.local/core/internal/platform/singbox"
 	"dockferry.local/core/internal/store"
 )
 
 // 应用流水线（docs/backend-design.md §5）：串行执行（模块内互斥锁）：
-// 锁定草稿修订 → 生成候选 → sing-box check → 记录应用任务 → 原子替换活跃配置 →
+// 锁定草稿修订 → 生成候选 → 记录应用任务 → sing-box check → 原子替换活跃配置 →
 // 重启内核并确认可用 → 提交 config_revisions 并清除草稿。
 // 校验或重载失败保留草稿；重载失败、或重载后提交修订失败（含并发草稿写入），都用旧配置回滚并验证，
 // 回滚也失败标记 degraded。
@@ -95,19 +91,10 @@ func (m *Module) applyLocked(ctx context.Context, db *store.DB, reason string, s
 	}
 
 	// 3. sing-box check。内核不可用 / 校验失败都保留草稿。
-	checkOut, checkErr := m.kernel.Check(ctx, compact)
-	if checkErr != nil {
-		var text string
-		switch {
-		case errors.Is(checkErr, errKernelUnavailable) || errors.Is(checkErr, singbox.ErrUnavailable):
-			text = unavailableMessage
-		case checkOut != "":
-			text = checkOut
-		default:
-			text = checkErr.Error()
-		}
-		finishJob("failed", firstLine(text), sql.NullInt64{})
-		return fail("sing-box check 校验未通过：\n" + text)
+	checkOut, valid := m.validateConfig(ctx, compact)
+	if !valid {
+		finishJob("failed", firstLine(checkOut), sql.NullInt64{})
+		return fail("sing-box check 校验未通过：\n" + checkOut)
 	}
 
 	// 4. 替换活跃配置并重启内核。
@@ -144,59 +131,7 @@ func (m *Module) applyLocked(ctx context.Context, db *store.DB, reason string, s
 	}
 
 	// 5b. 成功：提交 config_revisions 并清除草稿（同一事务）。
-	sum := sha256.Sum256(compact)
-	var revID, changes int64
-	err = inTx(ctx, db, func(tx *sql.Tx) error {
-		// 用条件 UPDATE 锁住目标草稿修订；并发写入发生后整个提交必须回滚。
-		nextRev := draftRev
-		if snapshot != nil {
-			nextRev++
-		}
-		result, err := tx.ExecContext(ctx, db.Rebind(
-			`UPDATE draft_state SET revision = ? WHERE id = 1 AND revision = ?`), nextRev, draftRev)
-		if err != nil {
-			return err
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			return errDraftConflict
-		}
-		if snapshot != nil {
-			if err := restoreSource(ctx, db, tx, snapshot); err != nil {
-				return fmt.Errorf("恢复快照数据: %w", err)
-			}
-			changes = 1
-		} else if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM draft_changes`).Scan(&changes); err != nil {
-			return fmt.Errorf("统计草稿变更: %w", err)
-		}
-		source, err := exportSource(ctx, db, tx)
-		if err != nil {
-			return err
-		}
-		sourceJSON, err := json.Marshal(source)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, db.Rebind(
-			`INSERT INTO config_revisions (source, config, sha256, size_bytes, changes, reason, auto, check_output, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`),
-			string(sourceJSON), string(compact), hex.EncodeToString(sum[:]), len(compact),
-			changes, reason, true, checkOut, store.NowMillis()).Scan(&revID); err != nil {
-			return fmt.Errorf("写入配置修订: %w", err)
-		}
-		// 清除草稿，基线指向刚提交的修订。
-		if _, err := tx.ExecContext(ctx, db.Rebind(`DELETE FROM draft_changes`)); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, db.Rebind(
-			`UPDATE draft_state SET base_revision = ?, updated_at = ? WHERE id = 1`), revID, store.NowMillis()); err != nil {
-			return err
-		}
-		return nil
-	})
+	revID, changes, err := commitRevision(ctx, db, compact, draftRev, snapshot, reason, checkOut)
 	if err != nil {
 		// 5c. 内核已在跑新配置但修订没落库：回滚内核，让“活跃配置 == 最新修订”继续成立，
 		// 否则 pending 的基线和重启恢复核对都会失真。回滚失败才标 degraded。
@@ -237,59 +172,6 @@ func (m *Module) applyLocked(ctx context.Context, db *store.DB, reason string, s
 }
 
 var errDraftConflict = errors.New("draft changed during apply")
-
-func (m *Module) generateCandidate(ctx context.Context, db *store.DB, snapshot map[string]any) ([]byte, int64, []string, error) {
-	if snapshot == nil {
-		_, compact, revision, errs, err := generateFromDB(ctx, db, m.kernelParams())
-		return compact, revision, errs, err
-	}
-	// 在事务内读取经数据库规范化的快照数据。退出时撤销暂存，原草稿仅在应用成功后才替换。
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	defer tx.Rollback()
-	state, err := readDraftState(ctx, db, tx)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	if err := restoreSource(ctx, db, tx, snapshot); err != nil {
-		return nil, 0, nil, fmt.Errorf("恢复快照数据: %w", err)
-	}
-	in, err := readInput(ctx, db, tx, m.kernelParams())
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	_, compact, errs := Generate(in)
-	return compact, state.Revision, errs, tx.Rollback()
-}
-
-// rollback 用旧配置重载内核。失败时返回写进 apply_jobs 的降级说明并记日志。
-func (m *Module) rollback(ctx context.Context, oldConfig []byte, cause string) (note string, ok bool) {
-	if len(oldConfig) == 0 {
-		note = cause + "且无法回滚（这是首次应用，没有旧配置可回滚）"
-	} else if err := m.kernel.Apply(context.WithoutCancel(ctx), oldConfig); err != nil {
-		note = cause + "且无法回滚（回滚错误: " + firstLine(err.Error()) + "）"
-	} else {
-		return "", true
-	}
-	m.logf("config", "内核进入降级状态：%s", note)
-	return note, false
-}
-
-func currentDraftRevision(ctx context.Context, db *store.DB) (int64, error) {
-	var rev int64
-	err := db.QueryRowContext(ctx, db.Rebind(`SELECT revision FROM draft_state WHERE id = 1`)).Scan(&rev)
-	return rev, err
-}
-
-// baseRevision 读 draft_state.base_revision 作为本次任务的 from_revision。
-func baseRevision(ctx context.Context, db *store.DB) (sql.NullInt64, error) {
-	var base sql.NullInt64
-	err := db.QueryRowContext(ctx, db.Rebind(
-		`SELECT base_revision FROM draft_state WHERE id = 1`)).Scan(&base)
-	return base, err
-}
 
 func firstLine(s string) string {
 	for i, r := range s {

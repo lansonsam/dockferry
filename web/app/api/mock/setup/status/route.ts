@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isMockMode, mockServerState } from "@/lib/mock-server-state";
+import { isMockMode, mockServerState, mockSetupStatus } from "@/lib/mock-server-state";
 
 export const dynamic = "force-dynamic";
 
@@ -7,5 +7,5 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   if (!isMockMode()) return NextResponse.json({ error: { code: "NOT_FOUND", message: "mock 未启用" } }, { status: 404 });
   const s = mockServerState();
-  return NextResponse.json({ initialized: s.initialized, hasPassword: !!s.password, version: "0.1.0" });
+  return NextResponse.json(mockSetupStatus(s));
 }

@@ -51,7 +51,7 @@ NAS Docker
 | 范围 | M1 合同 | 验收要求 |
 |---|---|---|
 | 健康 | `GET /healthz` → `{ok:true}`；只表示 Go 进程就绪 | 不等同于 sing-box 或 Docker 健康 |
-| 初始化 | `GET /api/v1/setup/status` 公开，返回 `initialized`、`hasPassword`、`version`、`panelOnly:true`。`POST /api/v1/setup/complete` 接收 `{password}`，成功后签发会话 Cookie | 只有一个并发初始化能成功；已初始化不允许覆盖；没有默认管理员密码 |
+| 初始化 | `GET /api/v1/setup/status` 公开，返回 `initialized`、`hasPassword`、`version`、`panelOnly:true`。`POST /api/v1/setup/claim` 为首个浏览器签发 15 分钟有效的初始化 Cookie，其他浏览器收到 423。`POST /api/v1/setup/complete` 需要该 Cookie，接收 `{password}`，成功后签发会话 Cookie | 只有一个并发初始化能成功；已初始化不允许覆盖；没有默认管理员密码 |
 | 认证 | `POST /auth/login`、`POST /auth/logout`、`GET /auth/me`、`POST /auth/password`、`GET /auth/sessions`、`DELETE /auth/sessions/:id`，均在 `/api/v1` 下 | 除显式公开路由外，Go 验证会话；会话重启后失效，管理员凭据重启后仍有效；登出、改密码或吊销后，客户端不会在登录和仪表盘之间反复跳转 |
 | 概览 | `GET /api/v1/overview` 在面板模式返回 `{panel:{version,uptimeSec}}` | 显示 Go 状态；不把未接入的流量或容器统计伪装成 0 |
 | 日志 | `GET /ws/logs` 升级为 WebSocket，发送符合 `logLineSchema` 的对象或批次 | Origin 与会话有效才允许升级；验证撤销、断开和重连，禁止向无效会话继续发送 |

@@ -36,7 +36,7 @@ import { Field, SwitchRow } from "@/components/common/field";
 import { Mono } from "@/components/common/format";
 import { StatusBadge } from "@/components/common/status-badge";
 import { setupApi } from "@/lib/api/setup";
-import { USE_MOCK } from "@/lib/api/client";
+import { ApiError } from "@/lib/api/client";
 import { ErrorState } from "@/components/common/empty-state";
 import { containersApi } from "@/lib/api/containers";
 import { PROXY_NETWORK } from "@/lib/brand";
@@ -85,8 +85,22 @@ function CheckIcon({ status }: { status: EnvCheck["status"] }) {
 }
 
 export function SetupWizard() {
-  const status = useQuery({ queryKey: ["setup", "status"], queryFn: setupApi.status, enabled: !USE_MOCK });
-  if (USE_MOCK) return <GatewaySetup />;
+  // 页面真正挂载后才领取，避免 Next 预取链接时占用向导。
+  const status = useQuery({
+    queryKey: ["setup", "claim"],
+    queryFn: setupApi.claim,
+    gcTime: 0,
+    retry: false,
+    refetchOnReconnect: false,
+  });
+  if (status.error instanceof ApiError && status.error.code === "SETUP_IN_PROGRESS") {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-16 text-center">
+        <StepHeader icon={KeyRound} title="当前正在初始化，禁止访问" description="请回到最先打开向导的浏览器继续操作。如果已关闭，请在凭证过期后重试（最长 15 分钟）。" />
+        <Button variant="outline" onClick={() => window.location.reload()}>重新访问</Button>
+      </main>
+    );
+  }
   if (!status.data) {
     return (
       <main className="mx-auto max-w-lg px-6 py-16">
@@ -199,7 +213,7 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
   const router = useRouter();
   const rerun = useSearchParams().get("rerun") === "1";
   const [step, setStep] = useState(0);
-  const [adminReady, setAdminReady] = useState(adminExists || rerun);
+  const [adminReady, setAdminReady] = useState(adminExists);
   const [db, setDb] = useState<DatabaseChoice>({ driver: "sqlite", dsn: "" });
   const dbError = dbChoiceError(database, db);
   const [network, setNetwork] = useState<SetupNetwork>(DEFAULT_NETWORK);

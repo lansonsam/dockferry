@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,7 @@ import (
 func TestSetupStatusReportsDatabase(t *testing.T) {
 	_, srv := newTestServer(t)
 	var body struct {
+		Features []string
 		Database struct {
 			Driver  string
 			Ready   bool
@@ -20,11 +22,17 @@ func TestSetupStatusReportsDatabase(t *testing.T) {
 		}
 	}
 	decode(t, get(t, srv.URL+"/api/v1/setup/status", ""), &body)
-	if body.Database.Ready || body.Database.Driver != "" || len(body.Database.Options) != 2 {
+	if body.Features == nil || len(body.Features) != 0 || body.Database.Ready || body.Database.Driver != "" || len(body.Database.Options) != 2 {
 		t.Fatalf("before setup: %+v", body.Database)
 	}
-	setupAdmin(t, srv.URL)
+	cookie := setupAdmin(t, srv.URL)
 	decode(t, get(t, srv.URL+"/api/v1/setup/status", ""), &body)
+	var overview struct{ Features []string }
+
+	decode(t, get(t, srv.URL+"/api/v1/overview", cookie), &overview)
+	if len(body.Features) == 0 || !slices.Equal(body.Features, overview.Features) {
+		t.Fatalf("首屏能力与概览不一致 %v / %v", body.Features, overview.Features)
+	}
 	if !body.Database.Ready || body.Database.Driver != "sqlite" {
 		t.Fatalf("after setup: %+v", body.Database)
 	}
@@ -32,13 +40,13 @@ func TestSetupStatusReportsDatabase(t *testing.T) {
 
 func TestSetupDatabaseChoiceErrors(t *testing.T) {
 	_, srv := newTestServer(t)
-	url := srv.URL + "/api/v1/setup/complete"
-	errorCode(t, post(t, url, `{"password":"first-password","database":{"driver":"mysql"}}`, ""),
+	owner := claimSetup(t, srv.URL)
+	errorCode(t, submitSetup(t, srv.URL, `{"password":"first-password","database":{"driver":"mysql"}}`, owner),
 		http.StatusBadRequest, "VALIDATION_FAILED")
-	errorCode(t, post(t, url, `{"password":"first-password","database":{"driver":"postgres"}}`, ""),
+	errorCode(t, submitSetup(t, srv.URL, `{"password":"first-password","database":{"driver":"postgres"}}`, owner),
 		http.StatusBadRequest, "VALIDATION_FAILED")
 	// 端口 1 上没有 PostgreSQL：连接失败，面板保持未初始化。
-	errorCode(t, post(t, url, `{"password":"first-password","database":{"driver":"postgres","dsn":"postgres://u:p@127.0.0.1:1/db?connect_timeout=2"}}`, ""),
+	errorCode(t, submitSetup(t, srv.URL, `{"password":"first-password","database":{"driver":"postgres","dsn":"postgres://u:p@127.0.0.1:1/db?connect_timeout=2"}}`, owner),
 		http.StatusBadRequest, "DATABASE_UNAVAILABLE")
 
 	var status struct{ Initialized bool }
@@ -46,7 +54,11 @@ func TestSetupDatabaseChoiceErrors(t *testing.T) {
 	if status.Initialized {
 		t.Fatal("failed database must not initialize the panel")
 	}
-	setupAdmin(t, srv.URL) // 之后仍可用默认 SQLite 完成初始化
+	resp := submitSetup(t, srv.URL, `{"password":"first-password"}`, owner)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal("数据库失败后原浏览器应能重试")
+	}
 }
 
 func TestSetupCustomSQLitePathSurvivesRestart(t *testing.T) {
@@ -54,7 +66,7 @@ func TestSetupCustomSQLitePathSurvivesRestart(t *testing.T) {
 	dbPath := filepath.Join(dir, "custom", "panel.db")
 	p1, _ := newTestServerAt(t, dir)
 	body := `{"password":"first-password","database":{"driver":"sqlite","dsn":` + jsonStr(dbPath) + `}}`
-	resp := post(t, p1+"/api/v1/setup/complete", body, "")
+	resp := submitSetup(t, p1, body, claimSetup(t, p1))
 	decode(t, resp, new(map[string]any))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("setup: %d", resp.StatusCode)

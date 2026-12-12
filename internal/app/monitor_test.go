@@ -343,11 +343,7 @@ func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
 // TestTrafficCollectorArchives：采集器随 App 启动，从替身内核连接表采样并按小时写入 traffic_stats。
 func TestTrafficCollectorArchives(t *testing.T) {
-	oldSample, oldFlush := trafficSample, trafficFlush
-	trafficSample, trafficFlush = 50*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { trafficSample, trafficFlush = oldSample, oldFlush })
-
-	p, srv := newFakeKernelServer(t)
+	p, srv := newFakeKernelServerWith(t, dependencies{sample: 50 * time.Millisecond, flush: 100 * time.Millisecond})
 	setupAdmin(t, srv.URL)
 	startFakeKernel(t, p)
 

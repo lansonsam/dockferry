@@ -53,24 +53,29 @@ type Kernel interface {
 }
 
 type Module struct {
-	version string
-	admin   Admin
-	db      Database
-	log     Logger
-	gw      Gateway
-	kernel  Kernel
-	ports   Ports
-	mu      sync.Mutex // 串行化初始化：数据库和密码要么都生效，要么都不生效
+	features func() []string
+	version  string
+	admin    Admin
+	db       Database
+	log      Logger
+	gw       Gateway
+	kernel   Kernel
+	ports    Ports
+	secure   bool
+	lease    setupLease
+	mu       sync.Mutex // 串行化初始化：数据库和密码要么都生效，要么都不生效
 }
 
-func New(version string, admin Admin, db Database, log Logger, gw Gateway, kernel Kernel, ports Ports) *Module {
-	return &Module{version: version, admin: admin, db: db, log: log, gw: gw, kernel: kernel, ports: ports}
+func New(version string, admin Admin, db Database, log Logger, gw Gateway, kernel Kernel, ports Ports, secure bool, features func() []string) *Module {
+	return &Module{version: version, admin: admin, db: db, log: log, gw: gw, kernel: kernel, ports: ports, secure: secure, features: features}
 }
 
 func (*Module) Name() string { return "setup" }
 
 func (m *Module) Mount(r *httpx.Router) {
 	r.Public("GET /api/v1/setup/status", m.status)
+	// 首次运行还没有管理员会话，claim 和 complete 用独立的短期凭证绑定浏览器。
+	r.Public("POST /api/v1/setup/claim", m.claim)
 	r.Public("POST /api/v1/setup/complete", m.complete)
 	r.Handle("POST /api/v1/setup/check", m.check)     // 环境检查：Docker socket、nftables、TPROXY、sing-box、转发、Tailscale、子网
 	r.Handle("POST /api/v1/setup/network", m.network) // 一键创建代理网络
@@ -140,9 +145,13 @@ func writeGatewayErr(w http.ResponseWriter, err error) {
 
 func (m *Module) status(w http.ResponseWriter, _ *http.Request) {
 	initialized := m.admin.Initialized()
+	features := []string{}
+	if initialized && m.features != nil {
+		features = m.features()
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"initialized": initialized, "hasPassword": initialized, "version": m.version, "panelOnly": m.gw == nil || m.gw.Supported() != nil,
-		"database": m.db.Status(),
+		"database": m.db.Status(), "features": features,
 	})
 }
 
@@ -156,6 +165,17 @@ func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
 	if !httpx.ReadJSON(w, r, &input) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.admin.Initialized() {
+		session.WriteError(w, session.ErrAlreadyInitialized)
+		return
+	}
+	if !m.lease.authorize(w, r, time.Now()) {
+		return
+	}
 	if err := session.ValidateNew(input.Password); err != nil {
 		session.WriteError(w, err)
 		return
@@ -167,14 +187,6 @@ func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.admin.Initialized() {
-		session.WriteError(w, session.ErrAlreadyInitialized)
-		return
-	}
 	pending, err := m.db.Install(ctx, input.Database)
 	if errors.Is(err, store.ErrLocked) {
 		httpx.WriteError(w, http.StatusConflict, "DATABASE_LOCKED", "数据库已由环境变量指定，不能在向导中修改")
@@ -199,6 +211,8 @@ func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
 		session.WriteError(w, err)
 		return
 	}
+	m.lease = setupLease{}
+	m.setLeaseCookie(w, "", -1)
 	m.log.Info("core", "管理员初始化完成，数据库："+string(m.db.Status().Driver))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "nodesAdded": 0, "containersJoined": 0, "snapshotId": nil})
 }

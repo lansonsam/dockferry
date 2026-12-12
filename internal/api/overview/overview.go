@@ -94,12 +94,18 @@ func (m *Module) get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	features := append([]string{}, Features...)
-	if m.dynamic != nil {
-		features = append(features, m.dynamic()...)
-	}
+	features := m.Features()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"panel":    map[string]any{"version": m.version, "uptimeSec": time.Since(m.start).Seconds()},
 		"features": features,
 	})
+}
+
+// Features 只读取模块能力，首屏导航不需要等待完整的网关统计。
+func (m *Module) Features() []string {
+	features := append([]string{}, Features...)
+	if m.dynamic != nil {
+		features = append(features, m.dynamic()...)
+	}
+	return features
 }

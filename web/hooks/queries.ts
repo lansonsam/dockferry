@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { groupsApi, nodesApi, rulesetsApi, subscriptionsApi, rulesApi } from "@/lib/api/proxies";
@@ -29,12 +29,13 @@ export function useContainers(refetchInterval: number | false = 3000) {
   const features = useFeatures();
   return useQuery({ queryKey: qk.containers.list(), queryFn: containersApi.list, refetchInterval, enabled: gateway || features.has("containers") });
 }
-const NO_FEATURES: ReadonlySet<string> = new Set();
+export const InitialFeatures = createContext("");
 /** 网关概览就绪前已接入的功能模块（overview.features） */
 export function useFeatures(): ReadonlySet<string> {
   const { data } = useOverview();
   const list = data && "panel" in data ? data.features : undefined;
-  return useMemo(() => (list ? new Set(list) : NO_FEATURES), [list]);
+  const initial = useContext(InitialFeatures);
+  return useMemo(() => new Set(list ?? (data ? [] : initial.split(",").filter(Boolean))), [list, data, initial]);
 }
 export const useEgress = () =>
   useQuery({ queryKey: qk.egress(), queryFn: overviewApi.egress, staleTime: 60_000 });

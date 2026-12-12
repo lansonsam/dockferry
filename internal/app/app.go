@@ -43,7 +43,6 @@ import (
 	"dockferry.local/core/internal/api/traffic"
 	"dockferry.local/core/internal/api/version"
 	"dockferry.local/core/internal/buildinfo"
-	"dockferry.local/core/internal/devtools"
 	"dockferry.local/core/internal/eventbus"
 	"dockferry.local/core/internal/gateway"
 	"dockferry.local/core/internal/httpx"
@@ -90,8 +89,7 @@ type App struct {
 	router  *httpx.Router
 	ws      *httpx.WebSockets
 	handler http.Handler
-	tokens  *tokens.Module // 同时是 Router 的令牌校验器
-	access  *access.Module // 同时是最外层的来源过滤
+	mounted []httpx.Module
 
 	// 后台任务共享取消信号，数据库要等最后一次流量归档和网关、DNS 订阅退出后才能关闭。
 	ctx       context.Context
@@ -104,13 +102,21 @@ type App struct {
 	dnsInbound string
 }
 
-// 流量采集周期；集成测试在同包内调小。
-var (
-	trafficSample = 2 * time.Second
-	trafficFlush  = 30 * time.Second
-)
+// dependencies 只在组装时传入，避免不同面板共享可变的下载策略和采集周期。
+// 采集周期为零时由 traffic.NewCollector 统一提供默认值。
+type dependencies struct {
+	fetch         func(context.Context, string, netfetch.Options) (*netfetch.Result, error)
+	sample, flush time.Duration
+}
 
 func New(cfg Config) (*App, error) {
+	return newApp(cfg, dependencies{})
+}
+
+func newApp(cfg Config, deps dependencies) (*App, error) {
+	if deps.fetch == nil {
+		deps.fetch = netfetch.Fetch
+	}
 	origins, err := httpx.ParseOrigins(cfg.Origin)
 	if err != nil {
 		return nil, err
@@ -169,37 +175,13 @@ func New(cfg Config) (*App, error) {
 		a.logs.Info("core", msg)
 	}
 
-	a.tokens = tokens.New(tokensStore{db}, a.logs)
-	a.access = access.New(settingsStore{db}, sessions, trusted)
-	mux := http.NewServeMux()
-	a.router = httpx.NewRouter(mux, sessions)
-	a.router.UseTokens(a.tokens)
-	a.ws = a.router.WebSockets(a.origin, func(r *http.Request) bool {
-		return a.session.KeyValid(session.Key(r))
-	})
 	// 流量采集器先于模块创建：容器页的实时速度直接读它。来源 IP → 容器名由 gateway 解析。
-	a.traffic = traffic.NewCollector(a.kernel, trafficStore{a.db}, a.gateway, a.logs, trafficSample, trafficFlush)
-	for _, m := range a.modules() {
-		m.Mount(a.router.For(m.Name()))
-	}
-	if cfg.Dev {
-		devtools.Mount(mux, origins.String(), a.router.Routes)
-		a.logs.Info("core", "开发模式：API 调试台已启用 "+devtools.Path)
-	}
-	// 没有任何模块认领的路径：/api/v1 与 /ws 下先鉴权再 501，其余 404。
-	mux.HandleFunc("/api/v1/", a.router.RequireSession(httpx.NotImplemented))
-	mux.HandleFunc("/ws/", a.router.RequireSession(httpx.NotImplemented))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "接口不存在")
-	})
-	a.handler = httpx.ClientGate(a.access, a.middleware(mux))
+	a.traffic = traffic.NewCollector(a.kernel, trafficStore{a.db}, a.gateway, a.logs, deps.sample, deps.flush)
+	a.mountHTTP(trusted, cfg.Dev, deps)
 	if cfg.AutoStartKernel && sessions.Initialized() {
 		a.autoStartKernel(a.ctx)
 	}
 	a.workers.Go(func() { a.gateway.Run(a.ctx) })
-	if cfg.Dev {
-		a.handler = devtools.AccessLog(a.handler, mux, a.router.Routes, log.Default())
-	}
 	a.workers.Go(func() { a.traffic.Run(a.ctx) })
 	return a, nil
 }
@@ -207,26 +189,26 @@ func New(cfg Config) (*App, error) {
 // modules 列出全部接口模块。依赖在这里显式注入，是模块之间唯一的"接线图"。
 // config 模块只实例化一次：应用流水线的互斥锁在模块实例上，
 // 快照恢复和手动应用必须串行，不能让两个实例各锁各的。
-func (a *App) modules() []httpx.Module {
+func (a *App) modules(deps dependencies, tokenAPI *tokens.Module, accessAPI *access.Module) []httpx.Module {
+	resources := resourceStore{a.db}
 	configMod := config.New(configStore{a.db}, a.kernel, a.bus, a.logs).SetDNSInbound(a.dnsInbound)
-	rulesetsMod := rulesets.New(rulesetsStore{a.db}, a.bus, func(ctx context.Context, url string, opts netfetch.Options) (*netfetch.Result, error) {
-		return rulesetFetch(ctx, url, opts)
-	}, a.kernel)
+	rulesetsMod := rulesets.New(resources, a.bus, deps.fetch, a.kernel)
+	overviewMod := overview.New(buildinfo.Version, a.start, a.dynamicFeatures, gatewayOverview{a})
 	return []httpx.Module{
 		// M1 面板
 		health.New(),
 		version.New(a.kernel),
-		setup.New(buildinfo.Version, a.session, a.db, a.logs, a.gateway, a.kernel, portCheck{a}),
+		setup.New(buildinfo.Version, a.session, a.db, a.logs, a.gateway, a.kernel, portCheck{a}, a.origin.Secure(), overviewMod.Features),
 		auth.New(a.session, a.logs, a.bus),
-		overview.New(buildinfo.Version, a.start, a.dynamicFeatures, gatewayOverview{a}),
+		overviewMod,
 		logs.New(a.ws, a.logs),
 		// M2 代理配置
-		settings.New(settingsStore{a.db}, a.bus),
+		settings.New(resources, a.bus),
 		egress.New(a.kernel),
-		nodes.New(nodesStore{a.db}, a.bus, a.kernel),
-		subscriptions.New(subscriptionsStore{a.db}, subscriptionFetch, a.bus),
-		groups.New(groupsStore{a.db}, a.bus, a.kernel),
-		rules.New(rulesStore{a.db}, a.bus),
+		nodes.New(resources, a.bus, a.kernel),
+		subscriptions.New(resources, deps.fetch, a.bus),
+		groups.New(resources, a.bus, a.kernel),
+		rules.New(resources, a.bus),
 		rulesetsMod,
 		configMod,
 		snapshots.New(configStore{a.db}, configApplier{configMod}),
@@ -238,40 +220,19 @@ func (a *App) modules() []httpx.Module {
 		dnsservers.New(dnsStore{a.db}, a.bus, a.kernel),
 		dnsrules.New(dnsStore{a.db}, a.bus),
 		dnsrecords.New(dnsStore{a.db}, a.bus),
-		dnsfilters.New(dnsStore{a.db}, a.bus, func(ctx context.Context, url string, opts netfetch.Options) (*netfetch.Result, error) {
-			return dnsFetch(ctx, url, opts)
-		}, a.dns, a.logs),
-		dnssettings.New(settingsStore{a.db}, a.bus, a.dns),
+		dnsfilters.New(dnsStore{a.db}, a.bus, deps.fetch, a.dns, a.logs),
+		dnssettings.New(resources, a.bus, a.dns),
 		dnsquerylog.New(a.ws, a.dns),
 		// M5 监控
 		connections.New(a.ws, a.kernel, a.gateway, a.ctx.Done()),
 		traffic.New(a.ws, a.kernel, trafficStore{a.db}, a.ctx.Done()),
 		events.New(a.ws, a.bus, a.ctx.Done()),
 		// M6 运维
-		a.tokens,
-		a.access,
+		tokenAPI,
+		accessAPI,
 		backup.New(backupStore{a.db}, a.bus, a.logs, nodes.SecretKeys, buildinfo.Version),
 	}
 }
-
-func (a *App) middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// Next 转发时会改变 Host；只信任配置允许的浏览器 Origin（见 httpx.Origins）。
-		// 只带 Bearer 令牌、不带 Cookie 的请求来自脚本，不做 Origin 校验（理由见 httpx.BearerOnly）。
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !httpx.BearerOnly(r) && !a.origin.Allow(r.Header.Get("Origin")) {
-			httpx.WriteError(w, http.StatusForbidden, "ORIGIN_FORBIDDEN", "请求来源不允许")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (a *App) Handler() http.Handler { return a.handler }
-
-// Routes 返回所有模块注册的路由（含占位），用于启动日志和测试。
-func (a *App) Routes() []httpx.RouteInfo { return a.router.Routes() }
 
 // Close 在 HTTP 停止接收请求后调用。WebSocket 已脱离 HTTP 服务，由各频道响应关闭信号。
 func (a *App) Close() {

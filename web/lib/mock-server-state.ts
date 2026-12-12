@@ -5,6 +5,7 @@
  */
 type MockServerState = {
   initialized: boolean;
+  lease?: { token: string; expires: number };
   /** 初始化向导里设置的管理员密码 */
   password: string | null;
 };
@@ -17,3 +18,14 @@ export function mockServerState(): MockServerState {
 }
 
 export const isMockMode = () => process.env.NEXT_PUBLIC_USE_MOCK === "1";
+
+/** 与真实后端一致，读取状态本身不会领取初始化凭证。 */
+export function mockSetupStatus(s: MockServerState) {
+  return {
+    initialized: s.initialized,
+    hasPassword: !!s.password,
+    version: "0.1.0",
+    panelOnly: false,
+    features: s.initialized ? ["proxies", "settings", "config", "monitor", "security", "backup", "dns", "containers"] : [],
+  };
+}

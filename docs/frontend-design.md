@@ -166,7 +166,7 @@ DNS
 
 ### 3.3 首次运行向导 `/setup`
 
-后端未初始化（`GET /setup/status` 返回 `initialized: false`）时，`proxy.ts` 把所有页面重定向到 `/setup`，此时不需要登录；初始化完成后再访问 `/setup` 会跳回仪表盘。已登录用户可以从 **系统 → 内核管理 / 安全** 里的“重新运行初始化向导”进入 `/setup?rerun=1`（密码步骤可跳过，表示保持当前密码）。
+后端未初始化（`GET /setup/status` 返回 `initialized: false`）时，`proxy.ts` 把所有页面重定向到 `/setup`，向导领取仅限当前浏览器的 15 分钟初始化凭证，其他浏览器显示“当前正在初始化，禁止访问”。初始化完成后再访问 `/setup` 会跳回仪表盘。已登录用户可以从 **系统 → 内核管理 / 安全** 里的“重新运行初始化向导”进入 `/setup?rerun=1`（密码步骤可跳过，表示保持当前密码）。
 
 分步向导，每步一个大图标 + 一句说明，顶部显示进度（第 n / 8 步 + 步骤圆点）：
 
@@ -179,7 +179,7 @@ DNS
 | 5 订阅 / 节点 | 订阅地址，或粘贴分享链接 | 可跳过 |
 | 6 DNS 预设 | 国内优先 / 国外优先；广告过滤 开/关；FakeIP 开/关 | |
 | 7 选择容器 | 勾选要走代理的运行中容器 | 可跳过 |
-| 8 确认 | 汇总 → “应用”（`POST /setup/complete`）→ 完成页 → 进入仪表盘 | 完成后后端签发会话 Cookie，直接登录；同时生成快照“初始化向导” |
+| 8 确认 | 汇总 → “应用” → 完成页 → 进入仪表盘 | 密码步骤已签发会话，最后由 `runSetup` 逐项应用配置 |
 
 ---
 
@@ -306,7 +306,7 @@ web/
 
 | 资源 | 接口 |
 |---|---|
-| 初始化 | `GET /setup/status`（`{initialized, hasPassword, version}`，无需登录）、`POST /setup/check`（环境检查列表 `{id, name, status: pass/warn/fail, detail, fix}`）、`POST /setup/network`（`{name, subnet, gateway}`，立即创建）、`POST /setup/complete`（`{password, network, subscription, nodeLinks, dns: {preset, adblock, fakeip}, containers}`，完成后签发会话 Cookie）。已初始化后，除 `status` 外的 `/setup/*` 需要登录 |
+| 初始化 | `GET /setup/status` 用于路由和首屏功能列表。挂载向导后调用 `POST /setup/claim` 领取 HttpOnly Cookie，423 时显示“当前正在初始化，禁止访问”。`POST /setup/complete` 携带该 Cookie 提交密码与可选数据库，成功后签发会话。环境检查、创建网络及后续操作要求登录。 |
 | 认证 | `POST /auth/login`、`POST /auth/logout`、`GET /auth/me`、`GET/DELETE /auth/sessions` |
 | 概览 | `GET /overview`、`GET /egress-ip` |
 | 节点 | `GET/POST /nodes`、`PATCH/DELETE /nodes/:id`、`POST /nodes/import`、`POST /nodes/delay`（批量测速） |

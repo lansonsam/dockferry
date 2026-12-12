@@ -11,6 +11,7 @@ import { request } from "./client";
 
 /** 首次运行向导（设计文档 3.3 / 7.2） */
 export const setupApi = {
+  claim: () => request(setupStatusSchema, "POST", "/setup/claim"),
   status: () => request(setupStatusSchema, "GET", "/setup/status"),
   /** 环境检查：Docker socket、nftables、TPROXY、sing-box、端口、Tailscale */
   check: () => request(envCheckListSchema, "POST", "/setup/check"),

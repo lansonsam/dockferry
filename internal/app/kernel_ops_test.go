@@ -1,14 +1,11 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"dockferry.local/core/internal/netfetch"
 )
 
 // 内核联动的 M2 路由集成测试：节点测速、策略组选择/测速、出口检测、快照、内核重启与 geo 刷新。
@@ -275,7 +272,7 @@ func TestSnapshotsFlow(t *testing.T) {
 }
 
 func TestCoreRestartAndGeoUpdate(t *testing.T) {
-	p, srv := newFakeKernelServer(t)
+	p, srv := newFakeKernelServerWith(t, dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 	seedNodeAndGroup(t, p)
 
@@ -338,7 +335,6 @@ func TestCoreRestartAndGeoUpdate(t *testing.T) {
 		_, _ = w.Write([]byte("SRS-binary-payload"))
 	}))
 	defer upstream.Close()
-	wrapFetchAllowPrivate(t)
 	seedSQL(t, p,
 		fmt.Sprintf(`INSERT INTO rulesets (id, tag, url, format, update_interval_hours, detour, builtin, entries, created_at, updated_at)
 		 VALUES ('rs-geo', 'geoip-cn', '%s/geoip-cn.srs', 'binary', 24, '', 1, 0, 1, 1)`, upstream.URL),
@@ -366,9 +362,8 @@ func TestRulesetBinaryAndDetourRefresh(t *testing.T) {
 		_, _ = w.Write([]byte("SRS-binary-payload"))
 	}))
 	defer upstream.Close()
-	wrapFetchAllowPrivate(t)
 
-	_, srv := newFakeKernelServer(t)
+	_, srv := newFakeKernelServerWith(t, dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 
 	// 二进制规则集：内核 decompile 校验通过，entries = 7，validation = kernel
@@ -410,18 +405,6 @@ func TestRulesetBinaryAndDetourRefresh(t *testing.T) {
 	}
 	resp = post(t, srv.URL+"/api/v1/rulesets/"+detourCreated["id"].(string)+"/refresh", `{}`, cookie)
 	errorCode(t, resp, http.StatusConflict, "KERNEL_NOT_RUNNING")
-}
-
-// wrapFetchAllowPrivate 把规则集拉取换成允许私网的测试包装（验收服务跑在 loopback），
-// 并在测试结束时还原。测试串行执行，不存在并发读写。
-func wrapFetchAllowPrivate(t *testing.T) {
-	t.Helper()
-	prev := rulesetFetch
-	rulesetFetch = func(ctx context.Context, rawURL string, opts netfetch.Options) (*netfetch.Result, error) {
-		opts.AllowPrivate = true
-		return prev(ctx, rawURL, opts)
-	}
-	t.Cleanup(func() { rulesetFetch = prev })
 }
 
 func readIntColumn(t *testing.T, p *App, q string) int64 {

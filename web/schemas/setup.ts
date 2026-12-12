@@ -5,6 +5,7 @@ export const setupStatusSchema = z.object({
   hasPassword: z.boolean(),
   version: z.string(),
   panelOnly: z.boolean().optional(),
+  features: z.array(z.string()).optional(),
   /** 数据库选择：locked 表示已由环境变量 DOCKFERRY_DB_* 固定，向导里不能改 */
   database: z
     .object({

@@ -218,10 +218,14 @@ func newFakeKernelPanel(t *testing.T, dir string, opts singbox.Options) *App {
 
 func newFakeKernelServer(t *testing.T) (*App, *httptest.Server) {
 	t.Helper()
-	a := newFakeKernelPanel(t, t.TempDir(), fakeKernelOptions(t))
-	srv := httptest.NewServer(a.Handler())
-	t.Cleanup(srv.Close)
-	return a, srv
+	return newFakeKernelServerWith(t, dependencies{})
+}
+
+func newFakeKernelServerWith(t *testing.T, deps dependencies) (*App, *httptest.Server) {
+	t.Helper()
+	cfg := testConfig(t.TempDir())
+	cfg.Singbox = fakeKernelOptions(t)
+	return newServerWith(t, cfg, deps)
 }
 
 func freeLoopback(t *testing.T) string {

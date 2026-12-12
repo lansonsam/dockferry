@@ -1,14 +1,11 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"dockferry.local/core/internal/netfetch"
 )
 
 const testRulesetInput = `{
@@ -132,17 +129,6 @@ func TestRulesetsUsedBy(t *testing.T) {
 	}
 }
 
-// useLoopbackFetch 把规则集拉替换装成允许私网的版本（验收服务在 loopback），返回还原函数。
-func useLoopbackFetch(t *testing.T) {
-	t.Helper()
-	prev := rulesetFetch
-	rulesetFetch = func(ctx context.Context, rawURL string, opts netfetch.Options) (*netfetch.Result, error) {
-		opts.AllowPrivate = true
-		return netfetch.Fetch(ctx, rawURL, opts)
-	}
-	t.Cleanup(func() { rulesetFetch = prev })
-}
-
 const testRulesetSource = `{"version":3,"rules":[{"domain":["a.com","b.com"],"domain_suffix":["c.cn"]},{"ip_cidr":["1.0.0.0/8"]},{"domain":["d.org"]}]}`
 
 func createRulesetWithURL(t *testing.T, base, cookie, tag, format, url string) string {
@@ -156,8 +142,7 @@ func createRulesetWithURL(t *testing.T, base, cookie, tag, format, url string) s
 }
 
 func TestRulesetsRefresh(t *testing.T) {
-	useLoopbackFetch(t)
-	p, srv := newTestServer(t)
+	p, srv := newServerWith(t, testConfig(t.TempDir()), dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 
 	// source 格式：解析 JSON 统计 rules 条数，lastUpdated 变 RFC3339 字符串
@@ -217,8 +202,7 @@ func TestRulesetsRefresh(t *testing.T) {
 }
 
 func TestRulesetsRefreshFailures(t *testing.T) {
-	useLoopbackFetch(t)
-	p, srv := newTestServer(t)
+	p, srv := newServerWith(t, testConfig(t.TempDir()), dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 
 	// 上游返回非法 JSON：source 解析失败，502，原数据不变

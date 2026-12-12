@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/miekg/dns"
 
-	"dockferry.local/core/internal/netfetch"
 	"dockferry.local/core/internal/session"
 )
 
@@ -330,19 +328,8 @@ func TestDNSConfigAndRuntimeEndpoints(t *testing.T) {
 	errorCode(t, request(t, http.MethodDelete, base+"/cache?domain=bad%20domain", "", cookie), http.StatusBadRequest, "VALIDATION_FAILED")
 }
 
-func wrapDNSFetchAllowPrivate(t *testing.T) {
-	t.Helper()
-	prev := dnsFetch
-	dnsFetch = func(ctx context.Context, rawURL string, opts netfetch.Options) (*netfetch.Result, error) {
-		opts.AllowPrivate = true
-		return prev(ctx, rawURL, opts)
-	}
-	t.Cleanup(func() { dnsFetch = prev })
-}
-
 // 过滤列表：刷新后立即生效（不需要应用配置），停用 / 删除也立即生效。
 func TestDNSFilterRefreshTakesEffectImmediately(t *testing.T) {
-	wrapDNSFetchAllowPrivate(t)
 	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/ag.txt":
@@ -356,7 +343,9 @@ func TestDNSFilterRefreshTakesEffectImmediately(t *testing.T) {
 		}
 	}))
 	t.Cleanup(lists.Close)
-	a, srv := newDNSPanel(t, Config{})
+	cfg := testConfig(t.TempDir())
+	cfg.DNSListen = "127.0.0.1:0"
+	a, srv := newServerWith(t, cfg, dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 	base := srv.URL + "/api/v1/dns/filters"
 	front := a.dns.Addr()
@@ -423,15 +412,38 @@ func TestDNSFilterRefreshTakesEffectImmediately(t *testing.T) {
 	if st["queriesToday"].(float64) != 6 || st["blockedToday"].(float64) != 2 {
 		t.Fatalf("stats = %v", st)
 	}
-	// 私网地址按出站政策拒绝（不经测试包装时）
-	dnsFetch = netfetch.Fetch
 	errorCode(t, request(t, http.MethodPost, base+"/"+hosts["id"].(string)+"/refresh", "", cookie), http.StatusNotFound, "NOT_FOUND")
-	errorCode(t, request(t, http.MethodPost, base+"/"+id+"/refresh", "", cookie), http.StatusBadRequest, "FETCH_BLOCKED")
+}
+
+func TestDNSFilterFetchIsolation(t *testing.T) {
+	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("||ads.example^\n"))
+	}))
+	defer lists.Close()
+	create := func(srv *httptest.Server) (string, string) {
+		t.Helper()
+		cookie := setupAdmin(t, srv.URL)
+		base := srv.URL + "/api/v1/dns/filters"
+		var filter struct{ ID string }
+		jsonReq(t, http.MethodPost, base, `{"name":"AG","url":"`+lists.URL+`/ag.txt","format":"adguard","enabled":true}`, cookie, &filter)
+		return base + "/" + filter.ID + "/refresh", cookie
+	}
+	_, local := newServerWith(t, testConfig(t.TempDir()), dependencies{fetch: fetchLoopback})
+	_, standard := newTestServer(t)
+	localURL, localCookie := create(local)
+	standardURL, standardCookie := create(standard)
+	errorCode(t, request(t, http.MethodPost, standardURL, "", standardCookie), http.StatusBadRequest, "FETCH_BLOCKED")
+	var refreshed struct{ Entries int }
+	resp := jsonReq(t, http.MethodPost, localURL, "", localCookie, &refreshed)
+	if resp.StatusCode != http.StatusOK || refreshed.Entries != 1 {
+		t.Fatalf("测试面板刷新失败，状态码 %d，条目数 %d", resp.StatusCode, refreshed.Entries)
+	}
 }
 
 // 记录和设置走草稿：应用前前端不认，应用后（config.applied）生效；生成的配置里 dns-in 指向 dns_inbound。
 func TestDNSRecordsTakeEffectAfterApply(t *testing.T) {
-	inbound := freeLoopback(t)
+	// 直接绑定 UDP，避免用临时 TCP 端口推断 UDP 可用性。
+	inbound := startFakeDNS(t, "127.0.0.1:0", "203.0.113.99")
 	opts := fakeKernelOptions(t)
 	a, srv := newDNSPanel(t, Config{Singbox: opts, DNSInbound: inbound})
 	cookie := setupAdmin(t, srv.URL)
@@ -473,8 +485,7 @@ func TestDNSRecordsTakeEffectAfterApply(t *testing.T) {
 	if !strings.Contains(cur.JSON, `"tag": "dns-in"`) || !strings.Contains(cur.JSON, `"listen": "`+host+`"`) || !strings.Contains(cur.JSON, `"listen_port": `+port) {
 		t.Fatalf("dns-in 未使用 dns_inbound %s", inbound)
 	}
-	// 未匹配本地记录的查询转发到 dns_inbound（替身内核不应答 DNS，这里在该地址起一个假的 dns-in）
-	startFakeDNS(t, inbound, "203.0.113.99")
+	// 未匹配本地记录的查询转发到 dns_inbound（替身内核不应答 DNS，由本地 UDP 服务代答）
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		r := dnsQuery(t, front, "example.com", dns.TypeA)

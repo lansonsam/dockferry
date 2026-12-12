@@ -41,8 +41,13 @@ func TestPlannedRoutes(t *testing.T) {
 			t.Fatalf("%s: status %d body %+v, want 501 from %s/%s", r.Pattern, resp.StatusCode, body, r.Module, r.Milestone)
 		}
 	}
-	if planned == 0 || len(modules) != len(p.modules()) {
-		t.Fatalf("planned=%d modules=%d/%d", planned, len(modules), len(p.modules()))
+	for _, m := range p.mounted {
+		if !modules[m.Name()] {
+			t.Errorf("模块 %s 没有注册路由", m.Name())
+		}
+	}
+	if planned == 0 || len(modules) != len(p.mounted) {
+		t.Fatalf("planned=%d modules=%d/%d", planned, len(modules), len(p.mounted))
 	}
 }
 

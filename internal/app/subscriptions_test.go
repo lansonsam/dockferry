@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,21 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"dockferry.local/core/internal/netfetch"
 )
-
-// useTestFetcher 把订阅拉取器换成放行 loopback 的版本（httptest 服务跑在 127.0.0.1），
-// 其余出站政策与生产一致。测试串行执行，结束时还原。
-func useTestFetcher(t *testing.T) {
-	t.Helper()
-	original := subscriptionFetch
-	subscriptionFetch = func(ctx context.Context, rawURL string, opts netfetch.Options) (*netfetch.Result, error) {
-		opts.AllowPrivate = true
-		return netfetch.Fetch(ctx, rawURL, opts)
-	}
-	t.Cleanup(func() { subscriptionFetch = original })
-}
 
 func subBody(url string) string {
 	return fmt.Sprintf(`{"name":"测试订阅","url":%s,"enabled":true,"autoUpdateHours":24,"include":"","exclude":"","renameRules":""}`, jsonStr(url))
@@ -175,8 +160,7 @@ func listNodeNames(t *testing.T, base, cookie string) map[string]string {
 }
 
 func TestSubscriptionRefreshFlow(t *testing.T) {
-	useTestFetcher(t)
-	p, srv := newTestServer(t)
+	p, srv := newServerWith(t, testConfig(t.TempDir()), dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 
 	links := []string{
@@ -264,8 +248,7 @@ func TestSubscriptionRefreshFlow(t *testing.T) {
 }
 
 func TestSubscriptionRefreshFailures(t *testing.T) {
-	useTestFetcher(t)
-	_, srv := newTestServer(t)
+	_, srv := newServerWith(t, testConfig(t.TempDir()), dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 
 	backend := newSubServer(t, []string{"trojan://pw@hk.example.com:443#香港 01"})
@@ -353,8 +336,7 @@ func TestSubscriptionRefreshFailures(t *testing.T) {
 }
 
 func TestSubscriptionDeleteCascadesNodes(t *testing.T) {
-	useTestFetcher(t)
-	_, srv := newTestServer(t)
+	_, srv := newServerWith(t, testConfig(t.TempDir()), dependencies{fetch: fetchLoopback})
 	cookie := setupAdmin(t, srv.URL)
 	backend := newSubServer(t, []string{"trojan://pw@hk.example.com:443#香港 01"})
 	_, created := postSubscription(t, srv.URL, cookie, subBody(backend.URL))

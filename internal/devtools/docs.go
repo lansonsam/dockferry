@@ -117,8 +117,9 @@ func init() {
 
 	add("GET /api/v1/setup/status", Doc{Title: "初始化状态", Desc: "公开接口，前端据此决定进入初始化向导还是登录页。",
 		Response: raw(`{"initialized": false, "hasPassword": false, "version": "0.1.0", "panelOnly": true, "database": {"driver": "", "locked": false, "ready": false}}`)})
+	add("POST /api/v1/setup/claim", Doc{Title: "领取初始化凭证", Desc: "打开向导时调用，返回初始化状态。首次初始化仅允许一个浏览器持有 15 分钟有效的 HttpOnly Cookie。"})
 	add("POST /api/v1/setup/complete", Doc{Title: "完成初始化",
-		Desc: "设置管理员密码并选择数据库，成功后签发会话 Cookie。只能成功一次；数据库由环境变量固定时不能传 database。",
+		Desc: "先调用 setup/claim，携带凭证设置管理员密码并选择数据库，成功后签发会话 Cookie。只能成功一次；数据库由环境变量固定时不能传 database。",
 		Body: []Field{
 			req("password", "string", "管理员密码，至少 8 位"),
 			opt("database", "object", "数据库选择；不传时用环境变量指定的数据库，否则默认 SQLite"),

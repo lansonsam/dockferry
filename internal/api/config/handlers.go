@@ -13,7 +13,6 @@ import (
 
 	"dockferry.local/core/internal/eventbus"
 	"dockferry.local/core/internal/httpx"
-	"dockferry.local/core/internal/platform/singbox"
 	"dockferry.local/core/internal/store"
 )
 
@@ -274,25 +273,6 @@ func (m *Module) check(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
-	if m.kernel == nil || !m.kernel.Available() {
-		out["output"] = unavailableMessage
-		httpx.WriteJSON(w, http.StatusOK, out)
-		return
-	}
-	output, err := m.kernel.Check(r.Context(), []byte(body.JSON))
-	if err != nil {
-		if errors.Is(err, singbox.ErrUnavailable) || errors.Is(err, errKernelUnavailable) {
-			out["output"] = unavailableMessage
-		} else {
-			out["output"] = output
-			if out["output"] == "" {
-				out["output"] = err.Error()
-			}
-		}
-		httpx.WriteJSON(w, http.StatusOK, out)
-		return
-	}
-	out["ok"] = true
-	out["output"] = output
+	out["output"], out["ok"] = m.validateConfig(r.Context(), []byte(body.JSON))
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

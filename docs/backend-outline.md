@@ -35,11 +35,22 @@ internal/
 
 1. **模块之间互不 import。** `internal/api/*` 只能 import `httpx`、`eventbus`、`logbuf`、`session` 这类共享包，以及 `store`、`platform/*` 等基础包。`TestAPIModuleBoundaries` 检查跨资源导入，覆盖嵌套的 DNS 模块和不同平台的源文件。
 2. **依赖在模块里声明，在 app 里注入。** 每个模块在自己的包里定义它需要的最小接口，例如 `setup.Admin`、`logs.Source`、`auth.Events`，由 `internal/app/app.go` 的 `modules()` 传入具体实现。这个函数就是全系统唯一的接线图。
+   - `internal/app/http.go` 的 `mountHTTP` 负责鉴权、来源过滤、WebSocket 和路由挂载。路由测试直接核对实际挂载的模块，避免重复构造配置应用器。
+   - 规则集、订阅和 DNS 过滤列表共用当前面板的下载函数。生产入口 `New(cfg)` 使用 `netfetch.Fetch`，采集周期由 `traffic.NewCollector` 提供默认值。集成测试通过包内的 `newApp` 为单个实例注入替身或缩短采集周期。
 3. **每个模块只暴露两样东西：** `Name()` 和 `Mount(*httpx.Router)`。模块内部怎么拆文件（`handler.go`、`service.go`、`types.go`、`*_test.go`）由模块作者自己决定。
-4. **默认鉴权。** `r.Handle` 注册的路由自动要求登录（会话 Cookie 或 `Authorization: Bearer` API Token）。公开路由必须显式用 `r.Public`，目前有 7 条：`/healthz`、`/version`、`/api/v1/version`、setup/status、setup/complete、auth/login、auth/logout。
+4. **默认鉴权。** `r.Handle` 注册的路由自动要求登录（会话 Cookie 或 `Authorization: Bearer` API Token）。公开路由必须显式用 `r.Public`，目前有 8 条：`/healthz`、`/version`、`/api/v1/version`、setup/status、setup/claim、setup/complete、auth/login、auth/logout。
+   - **首次初始化**。读取状态不占用向导。首次打开向导时浏览器向 `POST /api/v1/setup/claim` 领取 15 分钟有效的 HttpOnly、SameSite=Strict Cookie。刷新时原浏览器续期，其他浏览器领取或提交返回 423 `SETUP_IN_PROGRESS`。凭证缺失且无人持有或凭证过期时，直接提交返回 403 `SETUP_TOKEN_REQUIRED`。管理员创建成功后清除凭证，后续步骤要求管理员会话。
+   - **部署边界**。凭证摘要保存在单个后端进程内，重启或超时后可以重新领取。首次访问者仍可领取，部署时应限制未初始化面板的访问范围。同一浏览器配置下的标签页共享 Cookie。
+   - **首屏导航**。初始化后，`setup/status` 返回与概览共用的 `features` 列表。Next 代理将列表传给服务端布局，实时概览返回后再更新。该列表仅用于展示，不参与接口权限判断。
    - **API Token：** read 只允许 GET / HEAD（含 WebSocket 握手），write 允许全部方法。`r.SessionOnly` 注册的路由只接受浏览器会话，任何令牌都 403 `TOKEN_FORBIDDEN`：令牌管理、访问控制、改密码、会话列表 / 踢出——令牌不能给自己续命或提权、不能把管理员锁在外面、不能接管管理员账号。只带 Bearer、不带 Cookie 的写请求不校验 Origin（浏览器跨站加不了 Authorization 头）；带 Cookie 的仍校验。
    - **访问控制：** app 用 `httpx.ClientGate` 包住全部请求（`/healthz` 除外），按 access 设置的网段放行。默认只看 TCP 对端；对端在启动配置 `trusted_proxies`（`DOCKFERRY_TRUSTED_PROXIES`）里时才读 `X-Forwarded-For`，从右往左跳过受信代理取客户端地址。
 5. **先占位、后实现。** 还没做的接口用 `r.Planned("M2", ...)` 注册：先鉴权，再返回 `501 NOT_IMPLEMENTED`，`details` 里带 `{module, milestone}`。实现某条路由时，把它从 `Planned` 移到 `Handle`。`TestPlannedRoutes` 会检查所有占位路由的行为。
+
+### 存储、网关与配置应用
+
+- `app/storeproxy.go` 在每次操作时向 Manager 获取当前连接。资源模块通过自己的窄接口使用 `resourceStore`。普通查询、返回修订的写入、无返回值的写入分别使用 `withDB`、`withRevision` 和 `execDB`，特殊返回值通过 `currentDB` 获取连接。
+- `gateway` 共享同一个 Service 和互斥锁。`network.go` 负责网络设置与修复，`containers.go` 和 `proxy.go` 负责容器查询与接入，`autojoin.go` 处理自动加入规则，`reconcile.go` 负责启动和事件对账，`resolver.go` 与 `check.go` 分别负责地址解析和环境检查。
+- `api/config/apply.go` 串行编排手动应用与快照恢复。`candidate.go` 准备一致性快照并调用生成器，`validate.go` 统一内核校验，`commit.go` 负责修订提交事务，`rollback.go` 在重载或提交失败时恢复旧配置。`recover.go` 处理进程中断后的恢复。
 
 ## 3. 协作方式
 
@@ -78,7 +89,7 @@ internal/
 | 模块 | 阶段 | 路由 | 状态 | 依赖 |
 |---|---|---|---|---|
 | `health` | M1 | `GET /healthz` | ✅ | 无 |
-| `setup` | M1 / M3 | `GET status`、`POST complete`；`POST check`、`POST network`（要登录） | ✅ | session、logbuf、gateway、singbox |
+| `setup` | M1 / M3 | `GET status`、`POST claim`、`POST complete`；`POST check`、`POST network`（要登录） | ✅ | session、logbuf、gateway、singbox |
 | `auth` | M1 | login、logout、me、password、`GET sessions`、`DELETE sessions/{id}`（后三条 SessionOnly） | ✅ | session、logbuf、eventbus |
 | `overview` | M1 / M3 | `GET /overview`：网关可用时返回网关形状，否则面板形状 + features | ✅ | app 聚合的 Gateway（内核、gateway、traffic_stats、DNS 前端） |
 | `logs` | M1 | `GET /ws/logs` | ✅ | logbuf、httpx.WebSockets |

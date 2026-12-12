@@ -136,7 +136,7 @@ func TestNodesStoreUnavailableWhenNoDB(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(mgr.Close)
-	s := nodesStore{mgr}
+	s := resourceStore{mgr}
 	for _, err := range []error{
 		func() error { _, e := s.ListNodes(t.Context()); return e }(),
 		func() error { _, _, e := s.CreateNode(t.Context(), store.NewNode{}); return e }(),

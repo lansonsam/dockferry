@@ -191,3 +191,17 @@ func unfinishedJobs(ctx context.Context, db *store.DB) ([]unfinishedJob, error) 
 	}
 	return out, rows.Err()
 }
+
+func currentDraftRevision(ctx context.Context, db *store.DB) (int64, error) {
+	var rev int64
+	err := db.QueryRowContext(ctx, db.Rebind(`SELECT revision FROM draft_state WHERE id = 1`)).Scan(&rev)
+	return rev, err
+}
+
+// baseRevision 读 draft_state.base_revision 作为本次任务的 from_revision。
+func baseRevision(ctx context.Context, db *store.DB) (sql.NullInt64, error) {
+	var base sql.NullInt64
+	err := db.QueryRowContext(ctx, db.Rebind(
+		`SELECT base_revision FROM draft_state WHERE id = 1`)).Scan(&base)
+	return base, err
+}

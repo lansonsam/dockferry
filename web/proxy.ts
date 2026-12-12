@@ -11,12 +11,16 @@ async function backendFetch(url: string | URL, headers?: HeadersInit) {
   return fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(2000) }).catch(() => null);
 }
 
-async function isInitialized(request: NextRequest, mock: boolean, core?: string) {
+async function setupStatus(request: NextRequest, mock: boolean, core?: string) {
   const url = mock ? new URL("/api/mock/setup/status", request.url) : core ? `${core}/api/v1/setup/status` : null;
   if (!url) return null;
   const res = await backendFetch(url);
   const status = res?.ok ? await res.json().catch(() => null) : null;
-  return typeof status?.initialized === "boolean" ? Boolean(status.initialized) : null;
+  if (typeof status?.initialized !== "boolean") return null;
+  const features = Array.isArray(status.features)
+    ? status.features.filter((name: unknown) => typeof name === "string" && /^[a-z0-9_-]+$/.test(name))
+    : [];
+  return { initialized: Boolean(status.initialized), features: features.join(",") };
 }
 
 export async function proxy(request: NextRequest) {
@@ -24,7 +28,8 @@ export async function proxy(request: NextRequest) {
   const mock = process.env.NEXT_PUBLIC_USE_MOCK === "1";
   const core = process.env.GATEWAY_CORE_URL?.replace(/\/+$/, "");
   const cookie = request.cookies.get(SESSION_COOKIE)?.value;
-  const initialized = await isInitialized(request, mock, core);
+  const status = await setupStatus(request, mock, core);
+  const initialized = status?.initialized ?? null;
 
   if (initialized === false) {
     if (pathname === "/setup") return NextResponse.next();
@@ -52,7 +57,10 @@ export async function proxy(request: NextRequest) {
     if (pathname !== "/") url.searchParams.set("next", pathname + search);
     return NextResponse.redirect(url);
   }
-  return NextResponse.next();
+  // 复用本次状态查询，覆盖客户端同名头。仅作导航提示，鉴权仍由 Go 执行。
+  const headers = new Headers(request.headers);
+  headers.set("x-dockferry-features", status?.features ?? "");
+  return NextResponse.next({ request: { headers } });
 }
 
 export const config = {

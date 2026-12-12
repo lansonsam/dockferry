@@ -19,7 +19,7 @@ import {
 import { closeConnections, CONTAINER_DOMAINS, emitSystemEvent, liveConnections, recentDnsFor } from "./live";
 import { routeFor } from "./match";
 import { dnsBypassContainer } from "./seed";
-import { setupCheck, setupComplete, setupNetwork, setupStatus } from "./setup";
+import { setupCheck, setupClaim, setupComplete, setupNetwork, setupStatus } from "./setup";
 import { daysAgo, randInt, rnd, sleep, uid } from "./random";
 
 type Ctx = { params: Record<string, string>; query: URLSearchParams; body: unknown };
@@ -928,6 +928,7 @@ on("PATCH", "/settings", (ctx) => {
 /* 初始化向导                                                            */
 /* ------------------------------------------------------------------ */
 on("GET", "/setup/status", () => setupStatus());
+on("POST", "/setup/claim", () => setupClaim());
 on("POST", "/setup/check", () => setupCheck());
 on("POST", "/setup/network", (ctx) => setupNetwork(B(ctx)));
 on("POST", "/setup/complete", (ctx) => setupComplete(B(ctx)));
