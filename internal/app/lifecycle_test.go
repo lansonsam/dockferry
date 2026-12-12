@@ -11,7 +11,9 @@ import (
 func TestKernelOptionsWiring(t *testing.T) {
 	dir := t.TempDir()
 	opts := singbox.Options{DataDir: "unused", FetchAddr: "127.0.0.1:19091"}
-	a, err := New(Config{DataDir: dir, Origin: testOrigin, Singbox: opts})
+	cfg := testConfig(dir)
+	cfg.Singbox = opts
+	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

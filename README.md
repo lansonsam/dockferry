@@ -23,7 +23,7 @@
 
 DockFerry 是开源的 sing-box 网关面板：指定哪些 Docker 容器的流量走代理、哪些直连，附分流 DNS 与监控。
 
-**v1.1.0** 支持完整初始化向导和本地规则预演，修复了容器没有 DNS 记录时误报未加入代理网络的问题。[查看修复说明与升级注意事项](deploy/release/NOTES.md)
+**v1.1.1** 支持完整初始化向导和本地规则预演，修复了容器没有 DNS 记录时误报未加入代理网络的问题。[查看修复说明与升级注意事项](deploy/release/NOTES.md)
 
 ## 核心能力
 
@@ -153,8 +153,8 @@ docs/                   设计文档
 ### GitHub 直连安装
 
 ```sh
-curl -fsSL --retry 3 https://raw.githubusercontent.com/lansonsam/dockferry/v1.1.0/install.sh -o dockferry-install.sh &&
-  sudo env DOCKFERRY_VERSION=1.1.0 DOCKFERRY_REGISTRY=ghcr bash dockferry-install.sh
+curl -fsSL --retry 3 https://raw.githubusercontent.com/lansonsam/dockferry/v1.1.1/install.sh -o dockferry-install.sh &&
+  sudo env DOCKFERRY_VERSION=1.1.1 DOCKFERRY_REGISTRY=ghcr bash dockferry-install.sh
 ```
 
 ### 国内加速安装
@@ -162,16 +162,16 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/lansonsam/dockferry/v1.1.
 通过 [GHFast](https://ghfast.top/) 下载指定版本的脚本，校验 SHA-256 后从 Docker Hub 拉取两个镜像。下载失败或校验不通过时，命令会停止。请在可信的工作目录执行。
 
 ```sh
-curl -fsSL --retry 3 https://ghfast.top/https://raw.githubusercontent.com/lansonsam/dockferry/v1.1.0/install.sh -o dockferry-install.sh &&
+curl -fsSL --retry 3 https://ghfast.top/https://raw.githubusercontent.com/lansonsam/dockferry/v1.1.1/install.sh -o dockferry-install.sh &&
   echo 'ffa72881c256743d888a1daa622dcc7071ebd0937703a384bf73b9eb78883ff9  dockferry-install.sh' | sha256sum -c - &&
-  sudo env DOCKFERRY_VERSION=1.1.0 DOCKFERRY_REGISTRY=dockerhub bash dockferry-install.sh
+  sudo env DOCKFERRY_VERSION=1.1.1 DOCKFERRY_REGISTRY=dockerhub bash dockferry-install.sh
 ```
 
-GHFast 只代理安装脚本。镜像使用 `lansonsam/dockferry-core:1.1.0` 和 `lansonsam/dockferry-web:1.1.0`，可以沿用 NAS 上已配置的 Docker Hub 镜像加速器。若新版本尚未同步，先查看 [发布页](https://github.com/lansonsam/dockferry/releases/tag/v1.1.0) 确认镜像已经发布，再重试或切换到 GHCR。Docker Hub 的 `registry-mirrors` 对 GHCR 无效。
+GHFast 只代理安装脚本。镜像使用 `lansonsam/dockferry-core:1.1.1` 和 `lansonsam/dockferry-web:1.1.1`，可以沿用 NAS 上已配置的 Docker Hub 镜像加速器。若新版本尚未同步，先查看 [发布页](https://github.com/lansonsam/dockferry/releases/tag/v1.1.1) 确认镜像已经发布，再重试或切换到 GHCR。Docker Hub 的 `registry-mirrors` 对 GHCR 无效。
 
 ### 数据与升级
 
-- 默认安装到 `/opt/dockferry`（可设置 `DOCKFERRY_DIR`），数据在 `/opt/dockferry/data`。上面的命令将版本固定为 `1.1.0` 并将镜像来源写入 `.env`。以后升级请使用目标版本对应的命令。
+- 默认安装到 `/opt/dockferry`（可设置 `DOCKFERRY_DIR`），数据在 `/opt/dockferry/data`。上面的命令将版本固定为 `1.1.1` 并将镜像来源写入 `.env`。以后升级请使用目标版本对应的命令。
 - 升级：重新运行安装脚本。卸载：`... | sudo bash -s -- uninstall`（保留数据，加 `--purge` 一起删除；会清理本项目的 nftables 表 `inet dockferry` 和策略路由）。
 - 面板（web）监听 `0.0.0.0:3088`，core API 只监听 `127.0.0.1:18090`。允许的访问地址写在 `.env` 的 `DOCKFERRY_WEB_ORIGIN`（逗号分隔，http 只允许 localhost 和内网 IP），换地址：`sudo DOCKFERRY_HOST=<新地址> bash install.sh`；不跑脚本时可用 `DOCKFERRY_HOST=` 预先指定，多个地址（例如再加 Tailscale IP）用逗号分隔。
 - **风险：** 面板走明文 HTTP，同一局域网里的人能抓包看到登录密码和会话 Cookie。只在可信的家庭网络 / Tailscale 内使用，不要把 3088 端口暴露到公网；需要公网访问请在前面放 HTTPS 反向代理，并把 `https://` 地址加进 `DOCKFERRY_WEB_ORIGIN`。

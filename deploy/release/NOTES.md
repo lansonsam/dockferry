@@ -1,5 +1,9 @@
 DockFerry：开源 sing-box 网关面板，按 Docker 容器分流 + 分流 DNS + 监控。
 
+## v1.1.1 更新与修复
+
+- **发布修复**　v1.1.0 的构建流水线因一项测试依赖宿主环境而中断，未产出镜像和安装包。该测试在有 Docker socket 的机器上（如 CI 运行环境）会误判容器分流可用。v1.1.1 修正测试使其与宿主环境无关，功能代码与 v1.1.0 一致。请直接使用本版本，跳过 v1.1.0。
+
 ## v1.1.0 更新与修复
 
 - **容器 DNS**　修复已加入代理网络的容器在没有查询记录时被误报为“未走代理网络”的问题。容器详情显示 Docker 显式配置的上游。日志页区分暂停、筛选无结果、连接中断与监听失败，并按实际网关给出对照测试命令。此次更新不会改写容器的 DNS。
@@ -18,7 +22,7 @@ DockFerry：开源 sing-box 网关面板，按 Docker 容器分流 + 分流 DNS 
 
 要求 Linux amd64、Docker 28+（带 compose 插件）、nftables 和内核模块 `nft_tproxy`。
 
-下载本页附件 `install.sh` 后运行 `sudo env DOCKFERRY_VERSION=1.1.0 bash install.sh`。国内网络可使用 [README 的加速安装命令](https://github.com/lansonsam/dockferry/blob/v1.1.0/README.md#国内加速安装)，校验脚本后从 Docker Hub 拉取固定版本镜像。
+下载本页附件 `install.sh` 后运行 `sudo env DOCKFERRY_VERSION=1.1.1 bash install.sh`。国内网络可使用 [README 的加速安装命令](https://github.com/lansonsam/dockferry/blob/v1.1.1/README.md#国内加速安装)，校验脚本后从 Docker Hub 拉取固定版本镜像。
 
 安装时输入这台机器的内网地址，之后在局域网浏览器打开 `http://<内网地址>:3088`，按向导创建管理员。
 

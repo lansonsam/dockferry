@@ -19,7 +19,9 @@ func serve(t *testing.T, a *App, method, path string) *httptest.ResponseRecorder
 }
 
 func TestDevConsoleEnabled(t *testing.T) {
-	a, err := New(Config{Origin: testOrigin, DataDir: t.TempDir(), Dev: true})
+	cfg := testConfig(t.TempDir())
+	cfg.Dev = true
+	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +87,9 @@ func TestDevConsoleDisabled(t *testing.T) {
 
 // 每条已注册路由都要有文档，路径参数一一对应，示例是合法 JSON，模块都有导航分组。
 func TestDevConsoleDocsCoverAllRoutes(t *testing.T) {
-	a, err := New(Config{Origin: testOrigin, DataDir: t.TempDir(), Dev: true})
+	cfg := testConfig(t.TempDir())
+	cfg.Dev = true
+	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +136,9 @@ func TestDevConsoleDocsCoverAllRoutes(t *testing.T) {
 
 // /healthz、/version 不在 /api/v1 下，Next 不转发；调试台经 /_debug/direct 在 Go 内部调用。
 func TestDevConsoleDirect(t *testing.T) {
-	a, err := New(Config{Origin: testOrigin, DataDir: t.TempDir(), Dev: true})
+	cfg := testConfig(t.TempDir())
+	cfg.Dev = true
+	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

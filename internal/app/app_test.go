@@ -670,10 +670,18 @@ func TestWebSocketStopLogs(t *testing.T) {
 	}
 }
 
+// testConfig 返回不依赖宿主环境的测试配置：Docker socket 指向数据目录里不存在的路径，
+// 否则在装了 Docker 的 Linux CI 上 gateway 会判定容器分流可用，setup 状态的 panelOnly 等断言随环境漂移。
+func testConfig(dir string) Config {
+	return Config{Origin: testOrigin, DataDir: dir, DockerSocket: filepath.Join(dir, "no-such-docker.sock")}
+}
+
 // newPanel 保留旧测试的写法：path 是 admin.json 的完整路径。
 // 打开成功的 App 会在测试结束时关闭（Windows 上不关闭数据库文件就删不掉临时目录）。
 func newPanel(t *testing.T, origin, path string) (*App, error) {
-	a, err := New(Config{Origin: origin, DataDir: filepath.Dir(path)})
+	cfg := testConfig(filepath.Dir(path))
+	cfg.Origin = origin
+	a, err := New(cfg)
 	if err == nil {
 		t.Cleanup(a.Close)
 	}

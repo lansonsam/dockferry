@@ -206,7 +206,9 @@ func fakeKernelOptions(t *testing.T) singbox.Options {
 // newFakeKernelPanel 在 dir 上创建一个内核指向替身进程的面板。
 func newFakeKernelPanel(t *testing.T, dir string, opts singbox.Options) *App {
 	t.Helper()
-	a, err := New(Config{Origin: testOrigin, DataDir: dir, Singbox: opts})
+	cfg := testConfig(dir)
+	cfg.Singbox = opts
+	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -171,7 +171,9 @@ func TestAPITokens(t *testing.T) {
 
 func newAccessServer(t *testing.T, trusted []string) (*App, *httptest.Server, string) {
 	t.Helper()
-	a, err := New(Config{Origin: testOrigin, DataDir: t.TempDir(), TrustedProxies: trusted})
+	cfg := testConfig(t.TempDir())
+	cfg.TrustedProxies = trusted
+	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +244,7 @@ func TestAccessControlDirect(t *testing.T) {
 	errorCode(t, resp, 429, "RATE_LIMITED")
 
 	// 重启后规则仍在（从库里读）。
-	b, err := New(Config{Origin: testOrigin, DataDir: a.dataDir})
+	b, err := New(testConfig(a.dataDir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +287,9 @@ func TestAccessControlTrustedProxy(t *testing.T) {
 		t.Fatalf("healthz: %d", rec.Code)
 	}
 
-	if _, err := New(Config{Origin: testOrigin, DataDir: t.TempDir(), TrustedProxies: []string{"nope"}}); err == nil {
+	bad := testConfig(t.TempDir())
+	bad.TrustedProxies = []string{"nope"}
+	if _, err := New(bad); err == nil {
 		t.Fatal("invalid trusted proxy accepted")
 	}
 }
