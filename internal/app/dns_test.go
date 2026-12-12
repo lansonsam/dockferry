@@ -517,15 +517,27 @@ func TestWebSocketDNSLogs(t *testing.T) {
 	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("bad origin: %v %v", resp, err)
 	}
+	// 用户通常先在容器里发起查询，再打开面板。已写入的查询也必须能回放。
+	_, logged := a.dns.Since(0)
+	dnsQuery(t, front, "before-open.example", dns.TypeA)
+	select {
+	case <-logged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("打开日志页前的查询未写入")
+	}
 	conn, _, err := wsDialDNS(t, srv.URL, cookie, testOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 
-	dnsQuery(t, front, "pushed.example", dns.TypeAAAA)
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var batch []map[string]any
+	if err := conn.ReadJSON(&batch); err != nil || len(batch) != 1 || batch[0]["domain"] != "before-open.example" {
+		t.Fatalf("未收到打开日志页之前的查询：%v，%v", batch, err)
+	}
+	dnsQuery(t, front, "pushed.example", dns.TypeAAAA)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if err := conn.ReadJSON(&batch); err != nil {
 		t.Fatalf("read: %v", err)
 	}

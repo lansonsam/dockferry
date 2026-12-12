@@ -298,6 +298,15 @@ func (s rulesStore) ReorderRules(ctx context.Context, ids []string) (int64, erro
 	return db.ReorderRules(ctx, ids)
 }
 
+// RulesetContentsByTags 暴露规则集缓存内容供 /rules/test 本地展开 geosite/geoip/rule_set。
+func (s rulesStore) RulesetContentsByTags(ctx context.Context, tags []string) (map[string]store.RulesetCache, error) {
+	db, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	return db.RulesetContentsByTags(ctx, tags)
+}
+
 func (s rulesStore) ListGroups(ctx context.Context) ([]store.Group, error) {
 	db, err := s.db()
 	if err != nil {

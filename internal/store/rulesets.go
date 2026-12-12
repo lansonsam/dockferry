@@ -299,6 +299,45 @@ func (db *DB) RulesetContentSizes(ctx context.Context) (map[string]int64, error)
 	return out, rows.Err()
 }
 
+// RulesetCache 是一条规则集的缓存内容快照，供 /rules/test 本地展开。
+type RulesetCache struct {
+	Content        []byte
+	RefreshVersion int64
+}
+
+// RulesetContentsByTags 按 tag 批量读取规则集的缓存内容；只返回有内容的行
+// （未缓存或不存在规则的 tag 不在结果里，调用方按无法展开处理）。
+func (db *DB) RulesetContentsByTags(ctx context.Context, tags []string) (map[string]RulesetCache, error) {
+	out := map[string]RulesetCache{}
+	if len(tags) == 0 {
+		return out, nil
+	}
+	// 占位符按个数展开；tag 数量很少（geo 两三个加用户自定义），一条 IN 查询足够。
+	marks := "?"
+	for range tags[1:] {
+		marks += ",?"
+	}
+	args := make([]any, len(tags))
+	for i, tag := range tags {
+		args[i] = tag
+	}
+	rows, err := db.QueryContext(ctx, db.Rebind(
+		`SELECT tag, content, refresh_version FROM rulesets WHERE tag IN (`+marks+`) AND content IS NOT NULL`), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tag string
+		var cache RulesetCache
+		if err := rows.Scan(&tag, &cache.Content, &cache.RefreshVersion); err != nil {
+			return nil, err
+		}
+		out[tag] = cache
+	}
+	return out, rows.Err()
+}
+
 // UpdateRulesetRefresh 原子保存校验后的内容、刷新元数据和草稿记录。
 func (db *DB) UpdateRulesetRefresh(ctx context.Context, expected Ruleset, content []byte, entries int) (Ruleset, int64, error) {
 	now := NowMillis()

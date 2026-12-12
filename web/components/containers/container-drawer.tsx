@@ -11,6 +11,7 @@ import { StatusBadge } from "@/components/common/status-badge";
 import { TrafficChart } from "@/components/common/traffic-chart";
 import { ByteText, Mono, SpeedText } from "@/components/common/format";
 import { OutboundTag } from "@/components/common/outbound-select";
+import { DnsEmpty } from "@/components/dns/dns-empty";
 import { containersApi } from "@/lib/api/containers";
 import { qk } from "@/lib/query-keys";
 import { formatClock, formatDateTime, formatBytes } from "@/lib/utils";
@@ -120,9 +121,14 @@ export function ContainerDrawer({ id, onOpenChange }: { id: string | null; onOpe
                   </div>
                 ))}
               </TabsContent>
-              <TabsContent value="dns" className="mt-2">
+              <TabsContent value="dns" className="mt-2 space-y-2">
+                <Row k="Docker DNS">
+                  {c.configuredDns === undefined ? "未知（后端未提供）" : c.configuredDns.length
+                    ? <Mono>{c.configuredDns.join("、")}</Mono>
+                    : "沿用 Docker 默认设置"}
+                </Row>
                 {c.recentDns.length === 0 ? (
-                  <p className="py-4 text-center text-xs text-muted-foreground">容器未走代理网络，DNS 不经过网关</p>
+                  <DnsEmpty container={c} />
                 ) : (
                   <div className="divide-y rounded-md border text-xs">
                     {c.recentDns.map((d, i) => (

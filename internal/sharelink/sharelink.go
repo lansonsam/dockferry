@@ -663,10 +663,27 @@ func parseSS(line string) (map[string]any, error) {
 		"protocol": "shadowsocks",
 		"method":   method,
 		"password": password,
-		"plugin":   plugin,
+		"plugin":   normalizeSSPlugin(plugin),
 	}
 	fillCommon(node, name, host, port)
 	return node, nil
+}
+
+// normalizeSSPlugin 归一化 SIP002 插件参数：simple-obfs 是广泛使用的旧名，
+// sing-box 的内部实现叫 obfs-local（文档只支持 obfs-local / v2ray-plugin），
+// 不转换会在内核校验阶段报 plugin not found。形态保持「名称;k=v;k=v」。
+func normalizeSSPlugin(plugin string) string {
+	if plugin == "" {
+		return ""
+	}
+	name, rest, _ := strings.Cut(plugin, ";")
+	if name == "simple-obfs" {
+		name = "obfs-local"
+	}
+	if rest == "" {
+		return name
+	}
+	return name + ";" + rest
 }
 
 func encodeSS(node map[string]any) (string, error) {
@@ -725,6 +742,14 @@ func validate(node map[string]any) error {
 	case "shadowsocks":
 		if !ssMethodSet[str(node, "method")] {
 			return errors.New("加密方式不支持")
+		}
+		// sing-box 只内置 obfs-local 和 v2ray-plugin 两种插件；其他名字内核起不来，
+		// 在导入阶段就丢掉并说明，比应用配置时整批失败好排查。
+		if plugin := str(node, "plugin"); plugin != "" {
+			name, _, _ := strings.Cut(plugin, ";")
+			if name != "obfs-local" && name != "v2ray-plugin" {
+				return errors.New("插件不支持（仅 obfs-local / v2ray-plugin）")
+			}
 		}
 	case "tuic":
 		if !validUUIDRe.MatchString(str(node, "uuid")) || !congestionSet[str(node, "congestion")] {

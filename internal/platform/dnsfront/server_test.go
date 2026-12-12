@@ -96,9 +96,16 @@ func query(t *testing.T, s *Server, name string, qtype uint16) *dns.Msg {
 	m := new(dns.Msg)
 	m.SetQuestion(dns.Fqdn(name), qtype)
 	c := &dns.Client{Timeout: 3 * time.Second}
+	// 服务端先发响应再完成容器归属和日志写入。先订阅，避免断言读到上一次查询。
+	_, logged := s.Since(0)
 	resp, _, err := c.Exchange(m, s.Addr())
 	if err != nil {
 		t.Fatalf("query %s: %v", name, err)
+	}
+	select {
+	case <-logged:
+	case <-time.After(c.Timeout):
+		t.Fatalf("等待 %s 的查询日志超时", name)
 	}
 	return resp
 }

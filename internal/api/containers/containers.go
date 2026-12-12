@@ -19,7 +19,7 @@ import (
 // Gateway 是本模块需要的容器编排能力。
 type Gateway interface {
 	Containers(ctx context.Context) ([]gateway.ContainerView, error)
-	Container(ctx context.Context, id string) (gateway.ContainerView, []string, error)
+	Container(ctx context.Context, id string) (gateway.ContainerDetail, error)
 	SetProxy(ctx context.Context, id string, enabled bool, outbound string) (gateway.ContainerView, int64, error)
 	Restart(ctx context.Context, id string) error
 }
@@ -109,17 +109,22 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) get(w http.ResponseWriter, r *http.Request) {
-	v, env, err := m.gw.Container(r.Context(), r.PathValue("id"))
+	v, err := m.gw.Container(r.Context(), r.PathValue("id"))
 	if !writeErr(w, err) {
 		return
 	}
 	detail := struct {
 		item
-		Traffic24h  []TrafficPoint `json:"traffic24h"`
-		RecentDNS   []DNSEntry     `json:"recentDns"`
-		Connections []Conn         `json:"connections"`
-		Env         []string       `json:"env"`
-	}{item: m.withSpeed(v, m.speeds(r.Context())), Traffic24h: []TrafficPoint{}, RecentDNS: []DNSEntry{}, Connections: []Conn{}, Env: env}
+		Traffic24h    []TrafficPoint `json:"traffic24h"`
+		RecentDNS     []DNSEntry     `json:"recentDns"`
+		Connections   []Conn         `json:"connections"`
+		Env           []string       `json:"env"`
+		ConfiguredDNS []string       `json:"configuredDns"`
+	}{
+		item:       m.withSpeed(v.ContainerView, m.speeds(r.Context())),
+		Traffic24h: []TrafficPoint{}, RecentDNS: []DNSEntry{}, Connections: []Conn{},
+		Env: v.Env, ConfiguredDNS: v.ConfiguredDNS,
+	}
 	if m.mon != nil {
 		if t := m.mon.ContainerTraffic24h(r.Context(), v.Name); t != nil {
 			detail.Traffic24h = t
@@ -135,6 +140,9 @@ func (m *Module) get(w http.ResponseWriter, r *http.Request) {
 	}
 	if detail.Env == nil {
 		detail.Env = []string{}
+	}
+	if detail.ConfiguredDNS == nil {
+		detail.ConfiguredDNS = []string{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, detail)
 }

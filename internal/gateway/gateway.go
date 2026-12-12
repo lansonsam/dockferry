@@ -603,22 +603,31 @@ func (s *Service) Containers(ctx context.Context) ([]ContainerView, error) {
 	return out, nil
 }
 
-// Container 读一个容器（按 ID 或名字）；env 里疑似凭据的值打码。
-func (s *Service) Container(ctx context.Context, id string) (ContainerView, []string, error) {
+// ContainerDetail 只在详情页读取 Inspect，避免列表轮询时逐个请求 Docker。
+type ContainerDetail struct {
+	ContainerView
+	Env           []string
+	ConfiguredDNS []string // Docker 显式配置的上游，空数组表示沿用默认设置
+}
+
+func (s *Service) Container(ctx context.Context, id string) (ContainerDetail, error) {
 	list, err := s.Containers(ctx)
 	if err != nil {
-		return ContainerView{}, nil, err
+		return ContainerDetail{}, err
 	}
 	for _, c := range list {
 		if c.ID == id || c.Name == id || (len(id) >= 12 && strings.HasPrefix(c.ID, id)) {
 			d, err := s.docker.Inspect(ctx, c.ID)
 			if err != nil {
-				return ContainerView{}, nil, err
+				return ContainerDetail{}, err
 			}
-			return c, maskEnv(d.Config.Env), nil
+			return ContainerDetail{
+				ContainerView: c, Env: maskEnv(d.Config.Env),
+				ConfiguredDNS: append([]string{}, d.HostConfig.DNS...),
+			}, nil
 		}
 	}
-	return ContainerView{}, nil, fail(ErrNotFound, "容器不存在")
+	return ContainerDetail{}, fail(ErrNotFound, "容器不存在")
 }
 
 var secretEnv = regexp.MustCompile(`(?i)(pass|secret|token|key|pwd|auth|credential|dsn|private|cookie|session)`)
@@ -980,7 +989,10 @@ func (s *Service) Run(ctx context.Context) {
 		applied = ch
 	}
 	dockerEvents := make(chan docker.Event, 64)
-	go func() {
+	// Run 返回时 Docker 事件流也必须已关闭，避免 App 释放资源后还有重连任务。
+	var stream sync.WaitGroup
+	defer stream.Wait()
+	stream.Go(func() {
 		for ctx.Err() == nil {
 			err := s.docker.Events(ctx, func(e docker.Event) {
 				select {
@@ -1000,7 +1012,7 @@ func (s *Service) Run(ctx context.Context) {
 			case <-time.After(5 * time.Second):
 			}
 		}
-	}()
+	})
 	for {
 		select {
 		case <-ctx.Done():

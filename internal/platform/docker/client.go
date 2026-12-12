@@ -224,7 +224,8 @@ type ContainerDetail struct {
 		Status string `json:"Status"`
 	} `json:"State"`
 	HostConfig struct {
-		NetworkMode string `json:"NetworkMode"`
+		NetworkMode string   `json:"NetworkMode"`
+		DNS         []string `json:"Dns"`
 	} `json:"HostConfig"`
 	NetworkSettings struct {
 		Networks map[string]Endpoint `json:"Networks"`

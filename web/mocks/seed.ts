@@ -267,6 +267,9 @@ const CONTAINER_SEEDS: CSeed[] = [
   { name: "dockferry-web", image: "ghcr.io/dockferry/dockferry-web:dev", project: "dockferry", ip: "172.22.0.2", ports: ["3000:3000/tcp"], days: 0 },
 ];
 
+// 模拟 watchtower 已加入代理网络，仍沿用 Docker 默认 DNS，查询未到达网关。
+export const dnsBypassContainer = "watchtower";
+
 export function seedContainers(): Container[] {
   return CONTAINER_SEEDS.map((c, i) => {
     const state = c.state ?? "running";
@@ -319,7 +322,7 @@ export function seedNetwork(): Network {
     drift: [],
     nftables: [
       { name: "table inet dockferry", ok: true, detail: "已存在" },
-      { name: "chain prerouting_tproxy", ok: true, detail: "ip saddr 172.30.0.0/24 → tproxy to :7893" },
+      { name: "chain prerouting_tproxy", ok: true, detail: "ip saddr 172.30.0.0/24 → tproxy to :17893" },
       { name: "chain dns_hijack", ok: true, detail: "udp/tcp dport 53 → redirect :1053" },
       { name: "ip rule fwmark 0x1 lookup 100", ok: true, detail: "优先级 9000（已避开 Tailscale 5210–5270 / 表 52）" },
       { name: "ip route local default dev lo table 100", ok: true, detail: "已存在" },
@@ -373,7 +376,7 @@ export function seedDnsRecords(): DnsRecord[] {
 
 export function seedDnsFilters(): DnsFilter[] {
   return [
-    { id: "flt-1", name: "AdGuard DNS filter", url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", format: "adguard", enabled: true, entries: 58_214, lastUpdated: minutesAgo(310) },
+    { id: "flt-1", name: "AdGuard DNS filter", url: "https://filters.adtidy.org/extension/chromium/filters/15.txt", format: "adguard", enabled: true, entries: 58_214, lastUpdated: minutesAgo(310) },
     { id: "flt-2", name: "EasyList China", url: "https://easylist-downloads.adblockplus.org/easylistchina.txt", format: "adguard", enabled: true, entries: 21_870, lastUpdated: minutesAgo(310) },
     { id: "flt-3", name: "anti-AD", url: "https://anti-ad.net/easylist.txt", format: "adguard", enabled: true, entries: 81_446, lastUpdated: minutesAgo(312) },
     { id: "flt-4", name: "StevenBlack hosts", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", format: "hosts", enabled: false, entries: 132_102, lastUpdated: daysAgo(6) },
@@ -402,8 +405,8 @@ export function seedSettings(): Settings {
   return {
     defaultMode: "rule",
     mode: "rule",
-    mixedPort: 7890,
-    tproxyPort: 7893,
+    mixedPort: 17890,
+    tproxyPort: 17893,
     allowLan: true,
     logLevel: "info",
     sniff: true,

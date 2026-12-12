@@ -56,8 +56,8 @@ func (m *Module) Mount(r *httpx.Router) {
 var defaults = json.RawMessage(`{
 	"defaultMode": "rule",
 	"mode": "rule",
-	"mixedPort": 7890,
-	"tproxyPort": 7893,
+	"mixedPort": 17890,
+	"tproxyPort": 17893,
 	"allowLan": true,
 	"logLevel": "info",
 	"sniff": true,

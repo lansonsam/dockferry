@@ -434,8 +434,13 @@ func nodeOutbound(n Row) map[string]any {
 	case "shadowsocks":
 		out["method"] = str("method")
 		out["password"] = str("password")
+		// 合同里 plugin 是「名称;k=v;…」一整串；sing-box 要拆成 plugin（名字）+ plugin_opts（参数）。
 		if plugin := str("plugin"); plugin != "" {
-			out["plugin"] = plugin
+			name, opts, _ := strings.Cut(plugin, ";")
+			out["plugin"] = name
+			if opts != "" {
+				out["plugin_opts"] = opts
+			}
 		}
 	case "hysteria2":
 		out["password"] = str("password")
@@ -585,13 +590,12 @@ func buildRoute(in Input, errs *[]string) map[string]any {
 			"url":             strOr(rs, "url", ""),
 			"update_interval": strconv.Itoa(intOr(rs, "update_interval_hours", 24)) + "h",
 		}
-		// 1.14 起用 http_client 指定下载出站（download_detour 已弃用，1.16 删除）；
-		// 空串与面板手动刷新的语义一致，按直连。
-		detour := strOr(rs, "detour", "")
-		if detour == "" {
-			detour = "direct"
+		// 1.14 起用 http_client 指定下载出站（download_detour 已弃用，1.16 删除）。
+		// 直连（空串或 direct，与面板手动刷新的语义一致）时不写：sing-box 1.14 遇到
+		// detour 指向空的 direct 出站会报 "detour to an empty direct outbound makes no sense" 拒绝启动。
+		if detour := strOr(rs, "detour", ""); detour != "" && detour != "direct" {
+			entry["http_client"] = map[string]any{"detour": detour}
 		}
-		entry["http_client"] = map[string]any{"detour": detour}
 		ruleSets = append(ruleSets, entry)
 	}
 

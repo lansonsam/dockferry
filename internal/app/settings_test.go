@@ -35,7 +35,7 @@ func TestSettingsGetDefaults(t *testing.T) {
 	// 默认值与前端 mock 种子一致
 	want := map[string]any{
 		"defaultMode": "rule", "mode": "rule",
-		"mixedPort": float64(7890), "tproxyPort": float64(7893),
+		"mixedPort": float64(17890), "tproxyPort": float64(17893),
 		"allowLan": true, "logLevel": "info",
 		"sniff": true, "sniffOverrideDestination": false, "ipv6": false,
 		"delayTestUrl":   "https://www.gstatic.com/generate_204",
@@ -63,7 +63,7 @@ func TestSettingsPatchMerge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("patch: %d %v", resp.StatusCode, patched)
 	}
-	if patched["mode"] != "global" || patched["logLevel"] != "debug" || patched["mixedPort"] != float64(7890) || patched["allowLan"] != true {
+	if patched["mode"] != "global" || patched["logLevel"] != "debug" || patched["mixedPort"] != float64(17890) || patched["allowLan"] != true {
 		t.Fatalf("patched = %v", patched)
 	}
 	for _, k := range settingsKeys {
@@ -126,7 +126,7 @@ func TestSettingsPatchInvalid(t *testing.T) {
 
 	// 非法 PATCH 什么都没写：GET 还是默认值，草稿版本不推进
 	_, got := getSettings(t, srv.URL, cookie)
-	if got["mode"] != "rule" || got["mixedPort"] != float64(7890) {
+	if got["mode"] != "rule" || got["mixedPort"] != float64(17890) {
 		t.Fatalf("invalid patch mutated settings: %v", got)
 	}
 	rev, err := p.db.DB().DraftRevision(t.Context())

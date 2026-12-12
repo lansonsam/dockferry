@@ -1,7 +1,7 @@
 // Package events：GET /ws/events：把 eventbus 上的系统事件推给前端，前端据此刷新查询并弹提示。
 //
 // 阶段：M5（已实现）。
-// 依赖：Bus（eventbus.Bus，订阅全部主题）、Sessions（会话有效性）、done（面板关闭信号）。
+// 依赖：Bus（eventbus.Bus，订阅全部主题）、done（面板关闭信号）。
 // 事件：只订阅，不发布。session.revoked 不转发，只触发本连接的会话复查。
 package events
 
@@ -11,30 +11,26 @@ import (
 
 	"dockferry.local/core/internal/eventbus"
 	"dockferry.local/core/internal/httpx"
-	"dockferry.local/core/internal/session"
 )
 
 type Bus interface {
 	Subscribe(topics ...string) (<-chan eventbus.Event, func())
 }
 
-type Sessions interface{ KeyValid(key string) bool }
-
 type Module struct {
-	origin   *httpx.Origins
-	bus      Bus
-	sessions Sessions
-	done     <-chan struct{}
+	ws   *httpx.WebSockets
+	bus  Bus
+	done <-chan struct{}
 }
 
-func New(origin *httpx.Origins, bus Bus, sessions Sessions, done <-chan struct{}) *Module {
-	return &Module{origin: origin, bus: bus, sessions: sessions, done: done}
+func New(ws *httpx.WebSockets, bus Bus, done <-chan struct{}) *Module {
+	return &Module{ws: ws, bus: bus, done: done}
 }
 
 func (*Module) Name() string { return "events" }
 
 func (m *Module) Mount(r *httpx.Router) {
-	r.Handle("GET /ws/events", m.stream)
+	r.Handle("GET /ws/events", m.ws.Handler(m.stream))
 }
 
 // Message 对应 web/schemas/monitor.ts 的 systemEventSchema：每条 WebSocket 消息一个事件。
@@ -59,23 +55,21 @@ var forwarded = map[string]bool{
 // 背压：eventbus 每个订阅者有 32 条缓冲，满了由发布方丢弃（Publish 非阻塞），这里不再另外排队；
 // 写超时 5 秒，客户端读不动就断开。
 func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
-	conn := httpx.UpgradeWS(w, r, m.origin)
+	conn := m.ws.Upgrade(w, r)
 	if conn == nil {
 		return
 	}
 	defer conn.Close()
-	key := session.Key(r)
 	events, cancel := m.bus.Subscribe()
 	defer cancel()
 
 	heartbeat := time.NewTicker(httpx.WSHeartbeat)
 	defer heartbeat.Stop()
+	// 订阅之后再校验，避免在两者之间漏掉撤销。
+	if conn.CheckAuth() != nil {
+		return
+	}
 	for {
-		// 订阅之后再校验，避免在两者之间漏掉撤销。
-		if !m.sessions.KeyValid(key) {
-			conn.CloseWith(httpx.WSCloseSessionExpired, "session expired")
-			return
-		}
 		select {
 		case <-conn.Gone():
 			return
@@ -87,7 +81,10 @@ func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !forwarded[e.Topic] {
-				continue // session.revoked 等：回到循环顶部复查会话
+				if e.Topic == eventbus.SessionRevoked && conn.CheckAuth() != nil {
+					return
+				}
+				continue
 			}
 			if err := conn.Send(Message{Topic: e.Topic, Time: time.Now().UnixMilli(), Payload: e.Payload}); err != nil {
 				return

@@ -33,8 +33,8 @@ internal/
 
 ## 2. 解耦规则
 
-1. **模块之间互不 import。** `internal/api/*` 只能 import `httpx`、`eventbus`、`logbuf`、`session` 这类共享包，以及将来的 `store`、`platform/*`，不能 import 另一个 `api/*`。
-2. **依赖在模块里声明，在 app 里注入。** 每个模块在自己的包里定义它需要的最小接口，例如 `setup.Admin`、`logs.Sessions`、`auth.Events`，由 `internal/app/app.go` 的 `modules()` 传入具体实现。这个函数就是全系统唯一的接线图。
+1. **模块之间互不 import。** `internal/api/*` 只能 import `httpx`、`eventbus`、`logbuf`、`session` 这类共享包，以及 `store`、`platform/*` 等基础包。`TestAPIModuleBoundaries` 检查跨资源导入，覆盖嵌套的 DNS 模块和不同平台的源文件。
+2. **依赖在模块里声明，在 app 里注入。** 每个模块在自己的包里定义它需要的最小接口，例如 `setup.Admin`、`logs.Source`、`auth.Events`，由 `internal/app/app.go` 的 `modules()` 传入具体实现。这个函数就是全系统唯一的接线图。
 3. **每个模块只暴露两样东西：** `Name()` 和 `Mount(*httpx.Router)`。模块内部怎么拆文件（`handler.go`、`service.go`、`types.go`、`*_test.go`）由模块作者自己决定。
 4. **默认鉴权。** `r.Handle` 注册的路由自动要求登录（会话 Cookie 或 `Authorization: Bearer` API Token）。公开路由必须显式用 `r.Public`，目前有 7 条：`/healthz`、`/version`、`/api/v1/version`、setup/status、setup/complete、auth/login、auth/logout。
    - **API Token：** read 只允许 GET / HEAD（含 WebSocket 握手），write 允许全部方法。`r.SessionOnly` 注册的路由只接受浏览器会话，任何令牌都 403 `TOKEN_FORBIDDEN`：令牌管理、访问控制、改密码、会话列表 / 踢出——令牌不能给自己续命或提权、不能把管理员锁在外面、不能接管管理员账号。只带 Bearer、不带 Cookie 的写请求不校验 Origin（浏览器跨站加不了 Authorization 头）；带 Cookie 的仍校验。
@@ -48,7 +48,13 @@ internal/
 | 同步调用另一个领域的能力 | 调用方定义窄接口，app 注入实现 | `snapshots` 恢复快照时，调用由 app 注入的 `Applier`，这个接口由 `config` 的应用流程实现 |
 | 通知"某事发生了" | `eventbus.Publish`，订阅方自己决定怎么处理 | `nodes` 写入草稿后发布 `config.draft.changed`，`config` 刷新待应用数，`events` 推给前端 |
 | 写日志 | 通过模块的 `Logger` 接口写入 `logbuf` | 登录、改密码、应用配置 |
-| 校验会话 | REST 由 Router 统一校验；长连接用 `KeyValid` 定期复查 | `/ws/logs` 收到新日志或心跳时重新校验 |
+| 校验凭据 | Router 校验握手，`WSConn.Send` 和 `Ping` 复查原凭据 | 令牌被吊销后，即使请求还带有效 Cookie，也会以 1008 断开 |
+
+### 实时频道与停机顺序
+
+五个实时频道都用 `r.Handle(pattern, m.ws.Handler(m.stream))` 注册。由 `httpx.WebSockets` 在访问内核前检查 Origin，`Upgrade` 完成握手。带 Authorization 的连接在发送数据或心跳前重新查库，纯 Cookie 连接复查内存会话。空闲连接每 15 秒发一次心跳。面板日志和 DNS 查询日志共用 `StreamBatches`，DNS 合并 200 毫秒内的更新，每帧最多发送最新 500 条。
+
+收到退出信号后，`main.go` 先停止接收 HTTP 请求，给在途请求 5 秒收尾。超时则关闭剩余 HTTP 连接。已升级的 WebSocket 由 `App.Close` 单独通知并等待退出。网关、DNS 配置订阅和流量采集器共享取消信号，采集器用独立超时写入最后一批数据。所有后台任务退出后才关闭数据库。
 
 **多人或多模型并行开发时**：每人负责一个或几个 `api/*` 文件夹，以及该模块的 `store` 表和测试。`internal/app/app.go`、`go.mod`、`eventbus` 主题清单这几个共享文件由协调者汇总，避免同时修改同一个文件。
 
@@ -63,7 +69,7 @@ internal/
 | `dns.filter.refreshed` | dns/filters | events |
 | `container.changed` | containers、network | events、overview |
 | `core.state.changed` | core | events、overview |
-| `session.revoked` | auth | 长连接（events、connections、traffic、dns/querylog） |
+| `session.revoked` | auth | events 立即复查，其他频道在下次推送或心跳时复查 |
 
 ## 4. 模块总表
 
@@ -75,7 +81,7 @@ internal/
 | `setup` | M1 / M3 | `GET status`、`POST complete`；`POST check`、`POST network`（要登录） | ✅ | session、logbuf、gateway、singbox |
 | `auth` | M1 | login、logout、me、password、`GET sessions`、`DELETE sessions/{id}`（后三条 SessionOnly） | ✅ | session、logbuf、eventbus |
 | `overview` | M1 / M3 | `GET /overview`：网关可用时返回网关形状，否则面板形状 + features | ✅ | app 聚合的 Gateway（内核、gateway、traffic_stats、DNS 前端） |
-| `logs` | M1 | `GET /ws/logs` | ✅ | logbuf、session |
+| `logs` | M1 | `GET /ws/logs` | ✅ | logbuf、httpx.WebSockets |
 | `settings` | M2 | `GET`、`PATCH /settings` | ✅ 草稿 | store |
 | `egress` | M2 | `GET /egress-ip` | ✅ | singbox |
 | `nodes` | M2 | CRUD、import、delay、export（8 条） | ✅ | store、singbox |
@@ -93,7 +99,7 @@ internal/
 | `dns/records` | M4 | CRUD + import（6 条） | ✅ 草稿 | store |
 | `dns/filters` | M4 | CRUD + `{id}/refresh`（6 条） | ✅ 立即生效，不进草稿 | store、远程拉取、DNS 前端 |
 | `dns/settings` | M4 | config（GET/PATCH，草稿）、stats、cache（GET/DELETE，立即） | ✅ | store、DNS 前端 |
-| `dns/querylog` | M4 | `GET /ws/dns` | ✅ | DNS 前端、session、gateway.NameByIP |
+| `dns/querylog` | M4 | `GET /ws/dns` | ✅ | DNS 前端、httpx.WebSockets、gateway.NameByIP |
 | `connections` | M5 | `DELETE /connections/{id}`、`DELETE /connections`、`GET /ws/connections` | ✅ | singbox、gateway.NameByIP |
 | `traffic` | M5 | `GET /traffic/history`、`GET /ws/traffic`；后台 `Collector` 按小时归档 traffic_stats | ✅ | singbox、store、gateway.NameByIP |
 | `events` | M5 | `GET /ws/events` | ✅ | eventbus |

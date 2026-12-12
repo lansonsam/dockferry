@@ -1,6 +1,8 @@
 // Package netfetch：出站 HTTP 客户端，订阅、规则集、过滤列表的远程拉取共用。
 //
-// 政策：只允许 http/https；先解析再拨号，拒绝私网/环回目标；重定向逐跳重新校验（≤5 跳）；
+// 政策：只允许 http/https；先解析再拨号，拒绝环回/链路本地/组播/保留段目标；
+// RFC1918 内网、CGNAT、ULA 放行——订阅常由同网段的自托管服务（Sub-Store 等）提供，
+// 这些地址只由登录管理员配置，不构成 SSRF 放大面。重定向逐跳重新校验（≤5 跳）；
 // 响应体和总超时硬上限；TLS 必须验证。AllowPrivate 仅供测试（验收服务跑在 loopback）。
 package netfetch
 
@@ -146,7 +148,7 @@ func transport(opts Options) *http.Transport {
 			}
 			for _, ip := range ips {
 				if a, ok := netip.AddrFromSlice(ip); ok && isPrivate(a.Unmap()) {
-					return nil, fmt.Errorf("%w: 目标是私网或环回地址 %s", ErrPolicy, a.Unmap())
+					return nil, fmt.Errorf("%w: 目标是环回或保留地址 %s", ErrPolicy, a.Unmap())
 				}
 			}
 			if len(ips) > 0 {
@@ -158,6 +160,9 @@ func transport(opts Options) *http.Transport {
 	return t
 }
 
+// isPrivate 判定「一律拒绝」的目标：环回、链路本地、组播、未指定，以及
+// IETF 协议分配/基准测试等不会出现在公网路由里的保留段。
+// RFC1918、CGNAT（Tailscale 段）、ULA 不在此列——见包注释。
 func isPrivate(ip netip.Addr) bool {
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsMulticast() || ip.IsUnspecified() {
@@ -166,29 +171,14 @@ func isPrivate(ip netip.Addr) bool {
 	if ip.Is4() {
 		b := ip.As4()
 		switch {
-		case b[0] == 10: // 10/8
-			return true
-		case b[0] == 172 && b[1] >= 16 && b[1] <= 31: // 172.16/12
-			return true
-		case b[0] == 192 && b[1] == 168: // 192.168/16
-			return true
-		case b[0] == 100 && b[1] >= 64 && b[1] <= 127: // CGNAT 100.64/10
-			return true
-		case b[0] == 169 && b[1] == 254: // 链路本地（双重保险）
-			return true
 		case b[0] == 192 && b[1] == 0 && b[2] == 0: // IETF 协议分配
 			return true
 		case b[0] == 198 && (b[1] == 18 || b[1] == 19): // 基准测试网段
 			return true
-		}
-		return false
-	}
-	// IPv6：ULA fc00::/7
-	if ip.Is6() {
-		b := ip.As16()
-		if b[0]&0xfe == 0xfc {
+		case b[0] == 0 || b[0] >= 240: // 本网络 0/8、保留 240/4 和受限广播
 			return true
 		}
+		return false
 	}
 	return false
 }
@@ -202,7 +192,7 @@ func validateURL(u *url.URL, opts Options) error {
 	}
 	// URL 里直接写 IP 的，在拨号前就挡住；域名在拨号时按解析结果检查。
 	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && isPrivate(ip.Unmap()) && !opts.AllowPrivate {
-		return fmt.Errorf("%w: 目标是私网或环回地址 %s", ErrPolicy, ip)
+		return fmt.Errorf("%w: 目标是环回或保留地址 %s", ErrPolicy, ip)
 	}
 	return nil
 }

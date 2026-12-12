@@ -88,9 +88,12 @@ func TestEvaluateDomainTypes(t *testing.T) {
 		{"regex 命中", "domain_regex", []string{`^www\d+\.example\.com$`}, "www1.example.com", false, noIP, true},
 		{"regex 不命中", "domain_regex", []string{`^cdn\.`}, "www.example.com", false, noIP, false},
 	} {
-		got, reason := evaluate(tc.typ, tc.values, tc.host, tc.litIP, tc.ip, src, 0)
+		got, known, reason := evaluate(tc.typ, tc.values, tc.host, tc.litIP, tc.ip, src, 0, nil)
 		if got != tc.want {
 			t.Errorf("%s: got %v reason %q", tc.name, got, reason)
+		}
+		if !known {
+			t.Errorf("%s: domain 类规则的结论必须是确定的", tc.name)
 		}
 		if reason == "" {
 			t.Errorf("%s: reason empty", tc.name)
@@ -100,62 +103,66 @@ func TestEvaluateDomainTypes(t *testing.T) {
 
 // 正则编译失败：视为不匹配且 reason 说明；混合好正则时正常评估。
 func TestEvaluateRegexInvalid(t *testing.T) {
-	got, reason := evaluate("domain_regex", []string{`([bad`}, "example.com", false, netip.Addr{}, netip.Addr{}, 0)
+	got, _, reason := evaluate("domain_regex", []string{`([bad`}, "example.com", false, netip.Addr{}, netip.Addr{}, 0, nil)
 	if got || !strings.Contains(reason, "无法编译") {
 		t.Fatalf("invalid regex = %v %q", got, reason)
 	}
-	got, reason = evaluate("domain_regex", []string{`([bad`, `example\.com`}, "www.example.com", false, netip.Addr{}, netip.Addr{}, 0)
+	got, _, reason = evaluate("domain_regex", []string{`([bad`, `example\.com`}, "www.example.com", false, netip.Addr{}, netip.Addr{}, 0, nil)
 	if !got || !strings.Contains(reason, "无法编译") {
 		t.Fatalf("mixed regex = %v %q", got, reason)
 	}
 }
 
-// geosite / geoip / rule_set 没有真实数据，一律不匹配并在 reason 里如实说明。
+// geosite / geoip / rule_set 没有本地缓存时无法验证：不匹配但不是确定结论，reason 如实说明。
 func TestEvaluateUnverifiableTypes(t *testing.T) {
 	ip := mustIP(t, "1.1.1.1")
 	src := mustIP(t, "172.30.0.11")
-	for typ, want := range map[string]string{
-		"geosite":  "GeoSite",
-		"geoip":    "GeoIP",
-		"rule_set": "规则集",
-	} {
-		got, reason := evaluate(typ, []string{"anything"}, "example.com", false, ip, src, 443)
+	for _, typ := range []string{"geosite", "geoip", "rule_set"} {
+		got, known, reason := evaluate(typ, []string{"anything"}, "example.com", false, ip, src, 443, nil)
 		if got {
-			t.Errorf("%s must never match without data", typ)
+			t.Errorf("%s must never match without cache", typ)
 		}
-		if !strings.Contains(reason, want) {
-			t.Errorf("%s reason %q must mention %s", typ, reason, want)
+		if known {
+			t.Errorf("%s without cache must not be conclusive", typ)
 		}
+		if !strings.Contains(reason, "无法验证") {
+			t.Errorf("%s reason %q must explain", typ, reason)
+		}
+	}
+	// geosite 的 tag 按生成器规则展开成 geosite-值：reason 里要出现完整 tag。
+	_, _, reason := evaluate("geosite", []string{"cn"}, "example.com", false, ip, src, 443, nil)
+	if !strings.Contains(reason, "geosite-cn") {
+		t.Errorf("geosite reason %q must mention expanded tag", reason)
 	}
 }
 
 func TestEvaluateIPCIDR(t *testing.T) {
 	src := mustIP(t, "172.30.0.11")
 	// 命中 IPv4
-	got, _ := evaluate("ip_cidr", []string{"1.0.0.0/8", "9.9.9.9/32"}, "x", false, mustIP(t, "1.1.1.1"), src, 0)
+	got, _, _ := evaluate("ip_cidr", []string{"1.0.0.0/8", "9.9.9.9/32"}, "x", false, mustIP(t, "1.1.1.1"), src, 0, nil)
 	if !got {
 		t.Error("ipv4 in cidr should match")
 	}
 	// 不命中
-	got, reason := evaluate("ip_cidr", []string{"2.0.0.0/8"}, "x", false, mustIP(t, "1.1.1.1"), src, 0)
+	got, _, reason := evaluate("ip_cidr", []string{"2.0.0.0/8"}, "x", false, mustIP(t, "1.1.1.1"), src, 0, nil)
 	if got {
 		t.Error("ipv4 outside cidr must not match")
 	}
 	if reason == "" {
 		t.Error("reason empty")
 	}
-	// 域名解析失败（无 IP）：不匹配
-	got, reason = evaluate("ip_cidr", []string{"1.0.0.0/8"}, "example.com", false, netip.Addr{}, src, 0)
-	if got || !strings.Contains(reason, "解析") {
-		t.Errorf("no resolved ip = %v %q", got, reason)
+	// 域名解析失败（无 IP）：不确定而不是确定的不匹配
+	got, known, reason := evaluate("ip_cidr", []string{"1.0.0.0/8"}, "example.com", false, netip.Addr{}, src, 0, nil)
+	if got || known || !strings.Contains(reason, "解析") {
+		t.Errorf("no resolved ip = %v/%v %q", got, known, reason)
 	}
 	// 非法 CIDR 写法被跳过
-	got, _ = evaluate("ip_cidr", []string{"not-a-cidr", "1.0.0.0/8"}, "x", false, mustIP(t, "1.2.3.4"), src, 0)
+	got, _, _ = evaluate("ip_cidr", []string{"not-a-cidr", "1.0.0.0/8"}, "x", false, mustIP(t, "1.2.3.4"), src, 0, nil)
 	if !got {
 		t.Error("valid entry after garbage should still match")
 	}
 	// IPv6
-	got, _ = evaluate("ip_cidr", []string{"2001:4860::/32"}, "x", false, mustIP(t, "2001:4860:4860::8888"), src, 0)
+	got, _, _ = evaluate("ip_cidr", []string{"2001:4860::/32"}, "x", false, mustIP(t, "2001:4860:4860::8888"), src, 0, nil)
 	if !got {
 		t.Error("ipv6 in cidr should match")
 	}
@@ -163,15 +170,15 @@ func TestEvaluateIPCIDR(t *testing.T) {
 
 func TestEvaluateSourceIPCIDR(t *testing.T) {
 	ip := mustIP(t, "1.1.1.1")
-	got, _ := evaluate("source_ip_cidr", []string{"172.30.0.0/24"}, "example.com", false, ip, mustIP(t, "172.30.0.11"), 0)
+	got, _, _ := evaluate("source_ip_cidr", []string{"172.30.0.0/24"}, "example.com", false, ip, mustIP(t, "172.30.0.11"), 0, nil)
 	if !got {
 		t.Error("source in cidr should match")
 	}
-	got, reason := evaluate("source_ip_cidr", []string{"172.30.0.0/24"}, "example.com", false, ip, netip.Addr{}, 0)
+	got, _, reason := evaluate("source_ip_cidr", []string{"172.30.0.0/24"}, "example.com", false, ip, netip.Addr{}, 0, nil)
 	if got || !strings.Contains(reason, "来源") {
 		t.Errorf("missing source = %v %q", got, reason)
 	}
-	got, _ = evaluate("source_ip_cidr", []string{"172.30.0.0/24"}, "example.com", false, ip, mustIP(t, "192.168.1.5"), 0)
+	got, _, _ = evaluate("source_ip_cidr", []string{"172.30.0.0/24"}, "example.com", false, ip, mustIP(t, "192.168.1.5"), 0, nil)
 	if got {
 		t.Error("source outside cidr must not match")
 	}
@@ -180,26 +187,26 @@ func TestEvaluateSourceIPCIDR(t *testing.T) {
 func TestEvaluatePort(t *testing.T) {
 	noIP := netip.Addr{}
 	// 单端口、范围命中
-	if got, _ := evaluate("port", []string{"443"}, "x.com", false, noIP, noIP, 443); !got {
+	if got, _, _ := evaluate("port", []string{"443"}, "x.com", false, noIP, noIP, 443, nil); !got {
 		t.Error("single port should match")
 	}
-	if got, _ := evaluate("port", []string{"8000-9000"}, "x.com", false, noIP, noIP, 8443); !got {
+	if got, _, _ := evaluate("port", []string{"8000-9000"}, "x.com", false, noIP, noIP, 8443, nil); !got {
 		t.Error("range should match")
 	}
 	// 边界
-	if got, _ := evaluate("port", []string{"8000-9000"}, "x.com", false, noIP, noIP, 8000); !got {
+	if got, _, _ := evaluate("port", []string{"8000-9000"}, "x.com", false, noIP, noIP, 8000, nil); !got {
 		t.Error("range start is inclusive")
 	}
-	if got, _ := evaluate("port", []string{"8000-9000"}, "x.com", false, noIP, noIP, 9001); got {
+	if got, _, _ := evaluate("port", []string{"8000-9000"}, "x.com", false, noIP, noIP, 9001, nil); got {
 		t.Error("outside range must not match")
 	}
 	// 无端口输入不匹配
-	got, reason := evaluate("port", []string{"443"}, "x.com", false, noIP, noIP, 0)
+	got, _, reason := evaluate("port", []string{"443"}, "x.com", false, noIP, noIP, 0, nil)
 	if got || !strings.Contains(reason, "未带端口") {
 		t.Errorf("no port = %v %q", got, reason)
 	}
 	// 非法写法不匹配
-	if got, _ := evaluate("port", []string{"abc", "443-xyz"}, "x.com", false, noIP, noIP, 443); got {
+	if got, _, _ := evaluate("port", []string{"abc", "443-xyz"}, "x.com", false, noIP, noIP, 443, nil); got {
 		t.Error("garbage spec must not match")
 	}
 }
@@ -259,7 +266,7 @@ func ruleFixture() []store.Rule {
 
 func simulateWith(t *testing.T, resolver Resolver, input, srcIP string, rules []store.Rule, groups []store.Group) testResult {
 	t.Helper()
-	m := &Module{resolver: resolver}
+	m := &Module{resolver: resolver, sets: newMatcherCache()}
 	return m.simulate(context.Background(), input, srcIP, rules, groups)
 }
 
@@ -313,6 +320,41 @@ func TestSimulateNoMatch(t *testing.T) {
 	}
 	if len(got.Trace) != 3 {
 		t.Fatalf("trace len = %d", len(got.Trace))
+	}
+	// fixture 的规则都能验证（domain_suffix / source_ip_cidr），结果是确定的。
+	if got.Inconclusive {
+		t.Fatal("conclusive no-match must not be inconclusive")
+	}
+}
+
+// 无法验证的规则（geosite/geoip/rule_set）没有命中不代表不命中：
+// 兜底出站只是猜测，inconclusive 必须为 true，界面据此提示「无法确定」。
+func TestSimulateInconclusive(t *testing.T) {
+	resolver := fakeResolver{ips: map[string][]net.IP{"www.baidu.com": {net.ParseIP("111.63.65.247")}}}
+	rules := []store.Rule{
+		{ID: "r1", Position: 1, Type: "geosite", Values: []string{"cn"}, LogicalMode: "and", Outbound: "direct", Enabled: true},
+		{ID: "r2", Position: 2, Type: "geoip", Values: []string{"cn"}, LogicalMode: "and", Outbound: "direct", Enabled: true},
+	}
+	got := simulateWith(t, resolver, "www.baidu.com", "172.30.0.2", rules, testGroupsFixture())
+	if string(got.Matched) != "null" {
+		t.Fatalf("geosite/geoip should not match in simulation: %s", got.Matched)
+	}
+	if !got.Inconclusive {
+		t.Fatal("unverifiable rules must mark result inconclusive")
+	}
+	// 途中命中其他规则时不再是猜测：确定结果就是这条规则。
+	rules = append([]store.Rule{{ID: "r0", Position: 0, Type: "domain_suffix", Values: []string{"baidu.com"}, LogicalMode: "and", Outbound: "direct", Enabled: true}}, rules...)
+	got = simulateWith(t, resolver, "www.baidu.com", "172.30.0.2", rules, testGroupsFixture())
+	if got.Inconclusive || got.Outbound != "direct" {
+		t.Fatalf("matched before unverifiable must be conclusive: %+v", got)
+	}
+	// 禁用的无法验证规则不算数。
+	rules = []store.Rule{
+		{ID: "r1", Position: 1, Type: "geosite", Values: []string{"cn"}, LogicalMode: "and", Outbound: "direct", Enabled: false},
+	}
+	got = simulateWith(t, resolver, "www.baidu.com", "", rules, nil)
+	if got.Inconclusive {
+		t.Fatal("disabled unverifiable rule must not make result inconclusive")
 	}
 }
 

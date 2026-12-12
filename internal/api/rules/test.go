@@ -14,10 +14,10 @@ import (
 )
 
 // /rules/test 的匹配模拟：对当前草稿（资源表本身就是草稿工作区）按 position 逐条评估，
-// 命中第一条启用规则为止。这是面板内的预演，和 sing-box 内核的真实行为尽量对齐，
-// 但有两处明确的能力缺口，逐条在 reason 里说明而不是伪装成功：
-//   - geosite / geoip 没有真实地理数据，一律不匹配；
-//   - rule_set 不展开远程规则集内容，一律不匹配。
+// 命中第一条启用规则为止。这是面板内的预演，和 sing-box 内核的真实行为尽量对齐。
+// geosite / geoip / rule_set 用规则集的本地缓存内容展开（见 matcher.go）；
+// 没有缓存或无法完整评估时按「无法验证」处理——不命中只是没证据，
+// 不能当成确定的未命中，逐条在 reason 里说明而不是伪装成功。
 //
 // 输入解析：剥掉协议前缀和路径；host:port 拆出端口（没有显式端口时 port 类规则不匹配）。
 // input 是 IP 则跳过解析；是域名则用系统 resolver 尝试解析出 resolvedIp 供 ip_cidr/geoip 评估，
@@ -49,6 +49,9 @@ type testResult struct {
 	Outbound   string          `json:"outbound"`
 	Chain      []string        `json:"chain"`
 	Trace      []traceEntry    `json:"trace"`
+	// Inconclusive：没有任何规则命中，但途中存在无法验证的规则（geosite/geoip/rule_set），
+	// 真实内核可能命中它们——「走默认出站」在这种情况下只是猜测，界面必须如实提示。
+	Inconclusive bool `json:"inconclusive"`
 }
 
 // parseInput 拆出主机、端口（无显式端口为 0）和可能的字面量 IP。
@@ -84,45 +87,48 @@ func parseInput(input string) (host string, port int, ip netip.Addr, ok bool) {
 	return host, port, ip, true
 }
 
-// evaluate 评估一条规则，返回是否命中及面向用户的中文原因。
+// evaluate 评估一个匹配条件，返回（命中，结论确定，面向用户的中文原因）。
+// 「结论确定」为 false 表示评估无法覆盖全部证据（没有缓存、缺 IP、缺端口等），
+// 此时命中与否都不可信——true 时结果可用，false 时命中也按 hit 如实报（命中本身就是证据）。
 // literalIP 表示输入本身就是 IP 字面量（区别于域名解析出的 IP）：
 // sing-box 的域名类规则对纯 IP 请求不生效，域名解析出 IP 不影响域名匹配。
-func evaluate(ruleType string, values []string, host string, literalIP bool, ip netip.Addr, sourceIP netip.Addr, port int) (bool, string) {
+// sets 是本次测试预载的规则集缓存解析结果（见 matcher.go），nil 表示没有可用缓存。
+func evaluate(ruleType string, values []string, host string, literalIP bool, ip netip.Addr, sourceIP netip.Addr, port int, sets map[string]cachedSet) (hit, known bool, reason string) {
 	switch ruleType {
 	case "domain":
 		if literalIP {
-			return false, "输入是 IP，域名类规则不匹配"
+			return false, true, "输入是 IP，域名类规则不匹配"
 		}
 		for _, v := range values {
 			if host == strings.ToLower(v) {
-				return true, "域名精确匹配"
+				return true, true, "域名精确匹配"
 			}
 		}
-		return false, "域名不匹配"
+		return false, true, "域名不匹配"
 	case "domain_suffix":
 		if literalIP {
-			return false, "输入是 IP，域名类规则不匹配"
+			return false, true, "输入是 IP，域名类规则不匹配"
 		}
 		for _, v := range values {
 			v = strings.TrimPrefix(strings.ToLower(v), ".")
 			if host == v || strings.HasSuffix(host, "."+v) {
-				return true, "域名后缀匹配"
+				return true, true, "域名后缀匹配"
 			}
 		}
-		return false, "域名后缀不匹配"
+		return false, true, "域名后缀不匹配"
 	case "domain_keyword":
 		if literalIP {
-			return false, "输入是 IP，域名类规则不匹配"
+			return false, true, "输入是 IP，域名类规则不匹配"
 		}
 		for _, v := range values {
 			if strings.Contains(host, strings.ToLower(v)) {
-				return true, "域名关键字匹配"
+				return true, true, "域名关键字匹配"
 			}
 		}
-		return false, "域名关键字不匹配"
+		return false, true, "域名关键字不匹配"
 	case "domain_regex":
 		if literalIP {
-			return false, "输入是 IP，域名类规则不匹配"
+			return false, true, "输入是 IP，域名类规则不匹配"
 		}
 		matched, bad := false, 0
 		for _, v := range values {
@@ -142,14 +148,21 @@ func evaluate(ruleType string, values []string, host string, literalIP bool, ip 
 		if bad > 0 {
 			reason += "（有正则无法编译，已跳过）"
 		}
-		return matched, reason
-	case "geosite":
-		return false, "面板没有 GeoSite 数据，无法验证"
-	case "geoip":
-		return false, "面板没有 GeoIP 数据，无法验证"
+		return matched, true, reason
+	case "geosite", "geoip":
+		// 与配置生成器一致：geosite cn 展开成规则集 tag「geosite-cn」。
+		tags := make([]string, 0, len(values))
+		for _, v := range values {
+			tags = append(tags, ruleType+"-"+v)
+		}
+		hit, complete, reason := matchSet(sets, tags, host, literalIP, ip, "规则集")
+		return hit, complete, reason
+	case "rule_set":
+		hit, complete, reason := matchSet(sets, values, host, literalIP, ip, "规则集")
+		return hit, complete, reason
 	case "ip_cidr":
 		if !ip.IsValid() {
-			return false, "未能解析出目标 IP"
+			return false, false, "未能解析出目标 IP"
 		}
 		for _, v := range values {
 			p, err := netip.ParsePrefix(v)
@@ -157,13 +170,13 @@ func evaluate(ruleType string, values []string, host string, literalIP bool, ip 
 				continue // 非法 CIDR 写法无法匹配；创建时不校验，应用配置时统一核对
 			}
 			if p.Contains(ip) {
-				return true, "目标 IP 在 " + v + " 内"
+				return true, true, "目标 IP 在 " + v + " 内"
 			}
 		}
-		return false, "目标 IP 不在任一 IP 段内"
+		return false, true, "目标 IP 不在任一 IP 段内"
 	case "source_ip_cidr":
 		if !sourceIP.IsValid() {
-			return false, "未提供有效的来源 IP"
+			return false, false, "未提供有效的来源 IP"
 		}
 		for _, v := range values {
 			p, err := netip.ParsePrefix(v)
@@ -171,39 +184,22 @@ func evaluate(ruleType string, values []string, host string, literalIP bool, ip 
 				continue
 			}
 			if p.Contains(sourceIP) {
-				return true, "来源 IP 在 " + v + " 内"
+				return true, true, "来源 IP 在 " + v + " 内"
 			}
 		}
-		return false, "来源 IP 不在任一 IP 段内"
+		return false, true, "来源 IP 不在任一 IP 段内"
 	case "port":
 		if port == 0 {
-			return false, "输入未带端口"
+			return false, false, "输入未带端口"
 		}
 		for _, v := range values {
 			if inPortSpec(port, v) {
-				return true, "端口匹配"
+				return true, true, "端口匹配"
 			}
 		}
-		return false, "端口不匹配"
-	case "rule_set":
-		return false, "不展开规则集内容，无法验证"
+		return false, true, "端口不匹配"
 	default:
-		return false, "未知规则类型"
-	}
-}
-
-func canEvaluate(ruleType string, ip, sourceIP netip.Addr, port int) bool {
-	switch ruleType {
-	case "geosite", "geoip", "rule_set":
-		return false
-	case "ip_cidr":
-		return ip.IsValid()
-	case "source_ip_cidr":
-		return sourceIP.IsValid()
-	case "port":
-		return port != 0
-	default:
-		return true
+		return false, true, "未知规则类型"
 	}
 }
 
@@ -239,6 +235,42 @@ func resolveChain(groups []store.Group, outbound string) []string {
 		cur = *g.Selected
 	}
 	return chain
+}
+
+// collectSetTags 收集启用规则引用到的全部规则集 tag（geosite/geoip 按生成器的
+// 「类型-值」展开，rule_set 直接用值），去重后返回。禁用规则不参与预演，不预载。
+func collectSetTags(rules []store.Rule) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(typ string, values []string) {
+		for _, v := range values {
+			tag := v
+			if typ == "geosite" || typ == "geoip" {
+				tag = typ + "-" + v
+			}
+			if !seen[tag] {
+				seen[tag] = true
+				out = append(out, tag)
+			}
+		}
+	}
+	for i := range rules {
+		rule := &rules[i]
+		if !rule.Enabled {
+			continue
+		}
+		switch rule.Type {
+		case "geosite", "geoip", "rule_set":
+			add(rule.Type, rule.Values)
+		case "logical":
+			for _, c := range rule.Conditions {
+				if c.Type == "geosite" || c.Type == "geoip" || c.Type == "rule_set" {
+					add(c.Type, c.Values)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // simulate 执行一次规则测试。input 解析失败（空）时 outbound 为空串、trace 为空——
@@ -286,8 +318,19 @@ func (m *Module) simulate(ctx context.Context, input, sourceIP string, rules []s
 	_, parseErr := netip.ParseAddr(host)
 	literalIP := parseErr == nil
 
+	// 预载全部启用规则引用到的规则集缓存（一次查询）；读库失败按全部无缓存降级，
+	// 测试接口不能因为缓存读取问题整个报错——结果里逐条如实写「无法验证」。
+	tags := collectSetTags(rules)
+	sets := map[string]cachedSet{}
+	if len(tags) > 0 && m.store != nil {
+		if loaded, err := m.sets.load(ctx, m.store, tags); err == nil {
+			sets = loaded
+		}
+	}
+
 	var matched *store.Rule
 	matchedIdx := -1
+	inconclusive := false
 	for i := range rules {
 		rule := &rules[i]
 		idx := i // 接口沿用前端的零起始索引，界面显示时加一。
@@ -305,8 +348,8 @@ func (m *Module) simulate(ctx context.Context, input, sourceIP string, rules []s
 			hit = and && len(rule.Conditions) > 0
 			var unavailable string
 			for _, c := range rule.Conditions {
-				matched, why := evaluate(c.Type, c.Values, host, literalIP, ip, src, port)
-				if !canEvaluate(c.Type, ip, src, port) {
+				matched, condKnown, why := evaluate(c.Type, c.Values, host, literalIP, ip, src, port, sets)
+				if !condKnown {
 					unavailable = why
 					continue
 				}
@@ -327,11 +370,11 @@ func (m *Module) simulate(ctx context.Context, input, sourceIP string, rules []s
 				reason += "不成立"
 			}
 		} else {
-			hit, reason = evaluate(rule.Type, rule.Values, host, literalIP, ip, src, port)
-			known = canEvaluate(rule.Type, ip, src, port)
+			hit, known, reason = evaluate(rule.Type, rule.Values, host, literalIP, ip, src, port, sets)
 		}
 		if !known {
 			hit = false
+			inconclusive = true
 		} else if rule.Invert {
 			hit = !hit
 			reason += "；取反"
@@ -359,6 +402,7 @@ func (m *Module) simulate(ctx context.Context, input, sourceIP string, rules []s
 		// 与生成器一致：route.final 固定是「节点选择」（internal/api/config buildRoute）。
 		// 原来回退 direct，和真实内核相反，没命中规则的流量会被误读成直连。
 		result.Outbound = finalOutbound
+		result.Inconclusive = inconclusive
 	}
 	result.Chain = resolveChain(groups, result.Outbound)
 	return result

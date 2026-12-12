@@ -1,9 +1,10 @@
 // Package setup：首次运行向导。
-// 阶段：status / complete（密码 + 数据库选择）为 M1 已实现；check、network 为 M3。
+// 阶段：status / complete（密码 + 数据库选择）为 M1；check、network 为 M3；完整向导为 v1.1。
 // 依赖：Admin（session.Store）、Database（store.Manager）、Logger、Gateway（容器分流编排，可为 nil）。
 //
-// check / network 要求登录：首次初始化只开放密码和数据库选择（不能让未认证的访问者探测宿主机
-// 或创建 Docker 网络）；网络和容器分流在登录后的向导 / 网络页里配置。
+// status.panelOnly：宿主机支持容器分流（Linux + Docker socket）时为 false，前端走完整向导：
+// 先用 complete 创建管理员（同时登录），之后的环境检查、网络、节点、DNS、容器都走登录后的普通接口。
+// 所以 check / network 仍要求登录，不需要在初始化前开放任何探测宿主机或改动 Docker 的接口。
 package setup
 
 import (
@@ -35,8 +36,14 @@ type Logger interface{ Info(source, message string) }
 
 // Gateway 是环境检查和创建代理网络需要的编排能力（internal/gateway 实现）。
 type Gateway interface {
+	Supported() error
 	Check(ctx context.Context, kernelAvailable bool, kernelVersion string) []gateway.EnvCheck
 	UpdateNetwork(ctx context.Context, in gateway.NetworkInput) (gateway.NetworkView, error)
+}
+
+// Ports 检查 sing-box 要监听的端口有没有被占用（环境检查用，由 internal/app 实现；可为 nil）。
+type Ports interface {
+	Check(ctx context.Context) []gateway.EnvCheck
 }
 
 // Kernel 提供 sing-box 是否可用及版本（环境检查用）。
@@ -52,11 +59,12 @@ type Module struct {
 	log     Logger
 	gw      Gateway
 	kernel  Kernel
+	ports   Ports
 	mu      sync.Mutex // 串行化初始化：数据库和密码要么都生效，要么都不生效
 }
 
-func New(version string, admin Admin, db Database, log Logger, gw Gateway, kernel Kernel) *Module {
-	return &Module{version: version, admin: admin, db: db, log: log, gw: gw, kernel: kernel}
+func New(version string, admin Admin, db Database, log Logger, gw Gateway, kernel Kernel, ports Ports) *Module {
+	return &Module{version: version, admin: admin, db: db, log: log, gw: gw, kernel: kernel, ports: ports}
 }
 
 func (*Module) Name() string { return "setup" }
@@ -80,7 +88,11 @@ func (m *Module) check(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "GATEWAY_UNAVAILABLE", "容器分流未启用")
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, m.gw.Check(r.Context(), ok, ver))
+	checks := m.gw.Check(r.Context(), ok, ver)
+	if m.ports != nil && m.gw.Supported() == nil {
+		checks = append(checks, m.ports.Check(r.Context())...)
+	}
+	httpx.WriteJSON(w, http.StatusOK, checks)
 }
 
 func (m *Module) network(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +141,7 @@ func writeGatewayErr(w http.ResponseWriter, err error) {
 func (m *Module) status(w http.ResponseWriter, _ *http.Request) {
 	initialized := m.admin.Initialized()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"initialized": initialized, "hasPassword": initialized, "version": m.version, "panelOnly": true,
+		"initialized": initialized, "hasPassword": initialized, "version": m.version, "panelOnly": m.gw == nil || m.gw.Supported() != nil,
 		"database": m.db.Status(),
 	})
 }

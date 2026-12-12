@@ -105,6 +105,44 @@ func TestMonitorWebSocketHandshake(t *testing.T) {
 	errorCode(t, resp, http.StatusUnauthorized, "UNAUTHORIZED")
 }
 
+// 握手和后续推送必须使用同一种凭据。带了 Bearer 时，Cookie 不能替已吊销的令牌续命。
+func TestWebSocketTokenLifetime(t *testing.T) {
+	_, srv := newTestServer(t)
+	cookie := setupAdmin(t, srv.URL)
+	for _, tc := range []struct {
+		name       string
+		withCookie bool
+	}{
+		{"仅令牌", false},
+		{"同时带有效会话", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := createToken(t, srv.URL, cookie, "read")
+			header := http.Header{}
+			header.Set("Origin", testOrigin)
+			header.Set("Authorization", "Bearer "+token.Secret)
+			if tc.withCookie {
+				header.Set("Cookie", session.CookieName+"="+cookie)
+			}
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/logs", header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var lines []json.RawMessage
+			if err := conn.ReadJSON(&lines); err != nil || len(lines) == 0 {
+				t.Fatalf("有效令牌未收到首批日志：%v", err)
+			}
+			// 吊销操作本身会产生日志，连接应在发送这批日志之前关闭。
+			status(t, request(t, http.MethodDelete, srv.URL+"/api/v1/auth/tokens/"+token.ID, "", cookie), http.StatusOK)
+			if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+				t.Fatalf("吊销后应收到关闭码 1008，实际错误为 %v", err)
+			}
+		})
+	}
+}
+
 func TestWebSocketConnectionsAndTraffic(t *testing.T) {
 	p, srv := newFakeKernelServer(t)
 	cookie := setupAdmin(t, srv.URL)

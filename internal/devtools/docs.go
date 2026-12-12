@@ -151,7 +151,7 @@ func init() {
 		Response: raw(`[{"id": "KHHQ4434PD2NP67F", "time": 1796095664946, "level": "info", "source": "core", "message": "面板服务已启动；网关尚未接入"}]`)})
 
 	// ---- 代理配置（M2） ----
-	settings := `{"defaultMode": "rule", "mode": "rule", "mixedPort": 7890, "tproxyPort": 7893, "allowLan": false, "logLevel": "info", "sniff": true, "sniffOverrideDestination": false, "delayTestUrl": "https://www.gstatic.com/generate_204", "delayTimeoutMs": 5000, "subscriptionDetour": "direct"}`
+	settings := `{"defaultMode": "rule", "mode": "rule", "mixedPort": 17890, "tproxyPort": 17893, "allowLan": false, "logLevel": "info", "sniff": true, "sniffOverrideDestination": false, "delayTestUrl": "https://www.gstatic.com/generate_204", "delayTimeoutMs": 5000, "subscriptionDetour": "direct"}`
 	add("GET /api/v1/settings", Doc{Title: "获取常规设置", Response: raw(settings)})
 	add("PATCH /api/v1/settings", Doc{Title: "修改常规设置", Desc: "只传要改的字段。代理模式（mode）立即生效，其余写入草稿。",
 		Body: []Field{

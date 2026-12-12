@@ -18,6 +18,7 @@ import {
 } from "./db";
 import { closeConnections, CONTAINER_DOMAINS, emitSystemEvent, liveConnections, recentDnsFor } from "./live";
 import { routeFor } from "./match";
+import { dnsBypassContainer } from "./seed";
 import { setupCheck, setupComplete, setupNetwork, setupStatus } from "./setup";
 import { daysAgo, randInt, rnd, sleep, uid } from "./random";
 
@@ -489,7 +490,14 @@ on("POST", "/rules/test", (ctx) => {
   const host = parts?.[1] ?? parts?.[2] ?? target;
   const port = Number(parts?.[3]);
   const r = routeFor(db().draft, host, sourceIp ?? "", port > 0 && port <= 65535 ? port : 0, true);
-  return { input: raw, resolvedIp: r.ip, matched: r.rule, index: r.index, outbound: r.outbound, chain: r.chain, trace: r.trace };
+  // mock 没有真实规则集缓存：未命中且途中存在 geosite/geoip/rule_set 规则时按「无法确定」处理（与后端语义一致）。
+  const unverifiable = (c: { type: string }) => ["geosite", "geoip", "rule_set"].includes(c.type);
+  const inconclusive =
+    !r.rule &&
+    db().draft.rules.some(
+      (x) => x.enabled && (unverifiable(x) || (x.type === "logical" && x.conditions.some(unverifiable))),
+    );
+  return { input: raw, resolvedIp: r.ip, matched: r.rule, index: r.index, outbound: r.outbound, chain: r.chain, trace: r.trace, inconclusive };
 });
 
 on("GET", "/rulesets", () => withUsage(db().draft).rulesets);
@@ -540,12 +548,13 @@ on("GET", "/containers/:id", ({ params }) => {
   const heavy = ["qbittorrent", "jellyfin", "immich-machine-learning"].includes(c.name) ? 40 : 2;
   return {
     ...c,
+    configuredDns: c.name === "jellyfin" ? ["172.30.0.1"] : [],
     traffic24h: Array.from({ length: 24 }, (_, i) => {
       const h = new Date(Date.now() - (23 - i) * 3600_000);
       const night = h.getHours() >= 1 && h.getHours() <= 6 ? 2.5 : 1;
       return { t: h.toISOString(), up: Math.round(rnd() * heavy * 4e6 * night), down: Math.round(rnd() * heavy * 3e7 * night) };
     }),
-    recentDns: c.proxied && c.state === "running" ? recentDnsFor(c.name, ip).map((l) => ({ time: new Date(l.time).toISOString(), domain: l.domain, qtype: l.qtype, status: l.status, answer: l.answer })) : [],
+    recentDns: c.proxied && c.state === "running" && c.name !== dnsBypassContainer ? recentDnsFor(c.name, ip).map((l) => ({ time: new Date(l.time).toISOString(), domain: l.domain, qtype: l.qtype, status: l.status, answer: l.answer })) : [],
     connections: liveConnections()
       .filter((x) => x.source === c.name)
       .slice(0, 30)

@@ -2,7 +2,7 @@
 //
 // 阶段：M5（已实现）。
 // 依赖：Kernel（platform/singbox.Local 的 Clash API 连接表）、ContainerResolver（来源 IP → 容器名，可为 nil）、
-// Sessions（会话有效性）、done（面板关闭信号）。
+// done（面板关闭信号）。
 // 事件：无
 package connections
 
@@ -18,7 +18,6 @@ import (
 
 	"dockferry.local/core/internal/httpx"
 	"dockferry.local/core/internal/platform/singbox"
-	"dockferry.local/core/internal/session"
 )
 
 // Kernel 是本模块用到的内核能力；内核未运行时返回 singbox.ErrNotRunning。
@@ -33,19 +32,16 @@ type ContainerResolver interface {
 	NameByIP(ip string) (string, bool)
 }
 
-type Sessions interface{ KeyValid(key string) bool }
-
 type Module struct {
-	origin     *httpx.Origins
+	ws         *httpx.WebSockets
 	kernel     Kernel
 	containers ContainerResolver
-	sessions   Sessions
 	done       <-chan struct{}
 	interval   time.Duration
 }
 
-func New(origin *httpx.Origins, kernel Kernel, containers ContainerResolver, sessions Sessions, done <-chan struct{}) *Module {
-	return &Module{origin: origin, kernel: kernel, containers: containers, sessions: sessions, done: done, interval: time.Second}
+func New(ws *httpx.WebSockets, kernel Kernel, containers ContainerResolver, done <-chan struct{}) *Module {
+	return &Module{ws: ws, kernel: kernel, containers: containers, done: done, interval: time.Second}
 }
 
 func (*Module) Name() string { return "connections" }
@@ -53,7 +49,7 @@ func (*Module) Name() string { return "connections" }
 func (m *Module) Mount(r *httpx.Router) {
 	r.Handle("DELETE /api/v1/connections/{id}", m.closeOne)
 	r.Handle("DELETE /api/v1/connections", m.closeMany)
-	r.Handle("GET /ws/connections", m.stream)
+	r.Handle("GET /ws/connections", m.ws.Handler(m.stream))
 }
 
 // writeKernelError 把内核错误映射成 HTTP：未运行是 409（状态冲突，不是服务故障），其余 502。
@@ -143,21 +139,16 @@ func (m *Module) closeMany(w http.ResponseWriter, r *http.Request) {
 // 不升级后推空列表冒充“没有连接”。这次快照只作速度基线，第一帧在一个周期后发出（速度才有意义）。
 // 推送中途内核停止或 Clash API 失败，以 1013 关闭（前端显示重连，即断流）。
 func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
-	if !m.origin.Allow(r.Header.Get("Origin")) {
-		httpx.WriteError(w, http.StatusForbidden, "ORIGIN_FORBIDDEN", "请求来源不允许")
-		return
-	}
 	first, err := m.fetch()
 	if err != nil {
 		writeKernelError(w, err)
 		return
 	}
-	conn := httpx.UpgradeWS(w, r, m.origin)
+	conn := m.ws.Upgrade(w, r)
 	if conn == nil {
 		return
 	}
 	defer conn.Close()
-	key := session.Key(r)
 	tr := newTracker(m.containers)
 	tr.next(first, time.Now())
 
@@ -173,10 +164,6 @@ func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
 			conn.CloseWith(httpx.WSCloseShutdown, "shutdown")
 			return
 		case <-tick.C:
-		}
-		if !m.sessions.KeyValid(key) {
-			conn.CloseWith(httpx.WSCloseSessionExpired, "session expired")
-			return
 		}
 		snap, err := m.fetch()
 		if err != nil {

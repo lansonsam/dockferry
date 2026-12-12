@@ -3,6 +3,7 @@ import {
   envCheckListSchema,
   setupResultSchema,
   setupStatusSchema,
+  type DatabaseChoice,
   type SetupComplete,
   type SetupNetwork,
 } from "@/schemas/setup";
@@ -17,5 +18,10 @@ export const setupApi = {
   createNetwork: (input: SetupNetwork) => request(networkSchema, "POST", "/setup/network", input),
   /** 提交向导结果：设置密码、写入订阅 / 节点、DNS 预设、容器加入代理网络，然后签发会话 */
   complete: (input: SetupComplete) => request(setupResultSchema, "POST", "/setup/complete", input),
-  completePanel: (password: string) => request(setupResultSchema, "POST", "/setup/complete", { password }),
+  /** 创建管理员（并登录）；database 为空时用环境变量指定的数据库，否则默认 SQLite */
+  completePanel: (password: string, database?: DatabaseChoice | null) =>
+    request(setupResultSchema, "POST", "/setup/complete", {
+      password,
+      ...(database ? { database: database.driver === "sqlite" ? { driver: "sqlite" } : database } : {}),
+    }),
 };

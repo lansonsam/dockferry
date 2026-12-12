@@ -293,7 +293,7 @@ export function buildConfig(s: ConfigState): Record<string, unknown> {
             ? [{ action: "route", outbound: "节点选择" }]
             : s.rules.filter((r) => r.enabled).map(ruleOut)),
       ],
-      rule_set: s.rulesets.map((rs) => ({ type: "remote", tag: rs.tag, format: rs.format, url: rs.url, http_client: { detour: rs.detour || "direct" }, update_interval: `${rs.updateIntervalHours}h` })),
+      rule_set: s.rulesets.map((rs) => ({ type: "remote", tag: rs.tag, format: rs.format, url: rs.url, ...(rs.detour && rs.detour !== "direct" ? { http_client: { detour: rs.detour } } : {}), update_interval: `${rs.updateIntervalHours}h` })),
       final: "节点选择",
       default_domain_resolver: directResolver,
       auto_detect_interface: true,

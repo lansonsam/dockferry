@@ -48,15 +48,36 @@ func TestSchemeAndIPLiteralPolicy(t *testing.T) {
 		"file:///etc/passwd",
 		"ftp://example.com/x",
 		"http://127.0.0.1:8080/x",
+		"http://169.254.1.1/x",
+		"http://192.0.0.1/x",
+		"http://198.18.0.1/x",
+		"http://240.0.0.1/x",
+		"http://0.0.0.1/x",
+		"http://250.0.0.1/x",
+		"http://255.255.255.255/x",
+	} {
+		if _, err := Fetch(context.Background(), u, Options{}); !errors.Is(err, ErrPolicy) {
+			t.Errorf("%s: got %v, want ErrPolicy", u, err)
+		}
+	}
+}
+
+// 内网地址（RFC1918 / CGNAT / ULA）放行：自托管订阅服务常跑在同网段，
+// 这类地址过不了政策校验才是故障。直接测 validateURL，避免真实拨号的网络依赖。
+func TestLANLiteralAllowed(t *testing.T) {
+	for _, raw := range []string{
 		"http://10.0.0.1/x",
 		"http://192.168.1.1/x",
 		"http://172.16.0.1/x",
 		"http://100.64.0.1/x",
 		"http://[fc00::1]/x",
-		"http://169.254.1.1/x",
 	} {
-		if _, err := Fetch(context.Background(), u, Options{}); !errors.Is(err, ErrPolicy) {
-			t.Errorf("%s: got %v, want ErrPolicy", u, err)
+		u, err := parseURL(raw)
+		if err != nil {
+			t.Fatalf("%s parse: %v", raw, err)
+		}
+		if err := validateURL(u, Options{}); err != nil {
+			t.Errorf("%s: got %v, must pass policy", raw, err)
 		}
 	}
 }

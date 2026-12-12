@@ -49,6 +49,13 @@ var migrations = []migration{
 		// 旧数据没有缓存内容，条数和刷新时间不能证明前端有可用的列表。
 		`UPDATE dns_filters SET entries = 0, last_updated = NULL`,
 	}},
+	// v7：binary 规则集的缓存从原始 .srs 二进制改为反编译后的源 JSON——缓存的唯一用途是
+	// /rules/test 本地展开 geosite/geoip/rule_set，面板不重实现二进制格式。
+	// 旧缓存是二进制，预演无法展开；清空后下次刷新写回 JSON。source 格式本来就是 JSON，不受影响。
+	// sing-box 运行时不读面板缓存（远程规则集由内核自行下载），清空不影响已应用的配置。
+	{Version: 7, SQL: []string{
+		`UPDATE rulesets SET content = NULL, entries = 0, last_updated = NULL WHERE format = 'binary'`,
+	}},
 }
 
 func (m migration) statements(d Driver) []string {

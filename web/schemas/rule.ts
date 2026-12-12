@@ -82,5 +82,6 @@ export const ruleTestResultSchema = z.object({
   outbound: z.string(),
   chain: z.array(z.string()),
   trace: z.array(z.object({ ruleId: z.string(), index: z.number(), matched: z.boolean(), reason: z.string() })),
+  inconclusive: z.boolean(),
 });
 export type RuleTestResult = z.infer<typeof ruleTestResultSchema>;

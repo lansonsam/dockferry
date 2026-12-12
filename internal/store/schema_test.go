@@ -175,6 +175,40 @@ func TestRulesetCacheUpgradeFromV3(t *testing.T) {
 	}
 }
 
+func TestRulesetCacheUpgradeFromV6(t *testing.T) {
+	dir, ctx := t.TempDir(), t.Context()
+	cfg := Config{Driver: SQLite}
+	const source = `{"version":1,"rules":[{"domain":"example.org"}]}`
+	func() {
+		saved := migrations
+		defer func() { migrations = saved }()
+		migrations = saved[:6]
+		db, err := open(ctx, cfg, dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for format, content := range map[string][]byte{"binary": {0, 1, 2}, "source": []byte(source)} {
+			mustExec(t, db, `INSERT INTO rulesets
+				(id, tag, url, format, entries, last_updated, created_at, updated_at, content, refresh_version)
+				VALUES (?, ?, 'https://example.invalid/set', ?, 1, 42, 1, 42, ?, 3)`, format, format, format, content)
+		}
+	}()
+	db, err := open(ctx, cfg, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cache, err := db.RulesetContentsByTags(ctx, []string{"binary", "source", "missing"})
+	if err != nil || len(cache) != 1 || string(cache["source"].Content) != source || cache["source"].RefreshVersion != 3 {
+		t.Fatalf("升级后应只保留源格式缓存：%v，%v", cache, err)
+	}
+	rs, err := db.GetRuleset(ctx, "binary")
+	if err != nil || rs.Entries != 0 || rs.LastUpdated != nil || rs.RefreshVersion != 3 {
+		t.Fatalf("二进制规则集的缓存状态未重置：%+v，%v", rs, err)
+	}
+}
+
 func TestNewerSchemaRejected(t *testing.T) {
 	dir, ctx := t.TempDir(), context.Background()
 	db, err := open(ctx, Config{Driver: SQLite}, dir, true)

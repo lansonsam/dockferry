@@ -6,9 +6,8 @@ import (
 	"errors"
 	"log"
 	"net"
-	"strconv"
 	"net/netip"
-	"sync"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -295,35 +294,25 @@ func (a *App) startDNS(cfg Config) {
 	} else if addr := a.dns.Addr(); addr != "" {
 		a.logs.Info("dns", "DNS 前端已监听 "+addr+"，转发到 sing-box "+a.dnsInbound)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	a.reloadDNS(ctx, true, true)
 	cancel()
 
 	watch.running.Store(a.kernel.Running())
 	events, unsubscribe := a.bus.Subscribe(eventbus.ConfigApplied)
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	var once sync.Once
-	a.dnsStop = func() { // Close 可能被调用多次
-		once.Do(func() {
-			close(stop)
-			unsubscribe()
-			<-done
-		})
-	}
-	go func() {
-		defer close(done)
+	a.workers.Go(func() {
+		defer unsubscribe()
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-a.ctx.Done():
 				return
 			case _, ok := <-events:
 				if !ok {
 					return
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 				a.reloadDNS(ctx, true, false)
 				cancel()
 				watch.running.Store(a.kernel.Running())
@@ -331,7 +320,7 @@ func (a *App) startDNS(cfg Config) {
 				watch.running.Store(a.kernel.Running())
 			}
 		}
-	}()
+	})
 }
 
 func (a *App) reloadDNS(ctx context.Context, applied, filters bool) {
@@ -339,7 +328,7 @@ func (a *App) reloadDNS(ctx context.Context, applied, filters bool) {
 		return // 尚未初始化：没有记录也没有过滤列表
 	}
 	if applied {
-		if err := a.dns.ReloadApplied(ctx); err != nil {
+		if err := a.dns.ReloadApplied(ctx); err != nil && a.ctx.Err() == nil {
 			a.logs.Info("dns", "DNS 前端加载已应用配置失败："+err.Error())
 		}
 	}
@@ -347,15 +336,6 @@ func (a *App) reloadDNS(ctx context.Context, applied, filters bool) {
 		if err := a.dns.ReloadFilters(ctx); err != nil {
 			a.logs.Info("dns", "DNS 前端加载过滤列表失败："+err.Error())
 		}
-	}
-}
-
-func (a *App) closeDNS() {
-	if a.dnsStop != nil {
-		a.dnsStop()
-	}
-	if a.dns != nil {
-		a.dns.Close()
 	}
 }
 

@@ -17,7 +17,8 @@ import (
 	"dockferry.local/core/internal/store"
 )
 
-// Store 是本模块需要的持久化能力：规则读写，以及读出策略组用于 test 的出站链展开。
+// Store 是本模块需要的持久化能力：规则读写，读出策略组用于 test 的出站链展开，
+// 以及按 tag 读规则集缓存内容供 test 本地展开 geosite/geoip/rule_set。
 type Store interface {
 	ListRules(ctx context.Context) ([]store.Rule, error)
 	GetRule(ctx context.Context, id string) (store.Rule, error)
@@ -26,6 +27,7 @@ type Store interface {
 	DeleteRule(ctx context.Context, id string) (int64, error)
 	ReorderRules(ctx context.Context, ids []string) (int64, error)
 	ListGroups(ctx context.Context) ([]store.Group, error)
+	RulesetContentsByTags(ctx context.Context, tags []string) (map[string]store.RulesetCache, error)
 }
 
 // Events 是本模块需要的事件发布能力。
@@ -36,11 +38,12 @@ type Events interface {
 type Module struct {
 	store    Store
 	events   Events
-	resolver Resolver // 可注入替身测试 DNS；nil 时用系统 resolver
+	resolver Resolver      // 可注入替身测试 DNS；nil 时用系统 resolver
+	sets     *matcherCache // 规则集缓存的解析结果，按 refresh_version 惰性重解析
 }
 
 func New(st Store, events Events) *Module {
-	return &Module{store: st, events: events}
+	return &Module{store: st, events: events, sets: newMatcherCache()}
 }
 
 func (*Module) Name() string { return "rules" }

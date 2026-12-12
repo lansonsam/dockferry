@@ -31,7 +31,7 @@ func TestMergePatch(t *testing.T) {
 	if err := json.Unmarshal(merged, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc["mode"] != "global" || doc["mixedPort"] != float64(7890) || doc["allowLan"] != true {
+	if doc["mode"] != "global" || doc["mixedPort"] != float64(17890) || doc["allowLan"] != true {
 		t.Fatalf("merged = %v", doc)
 	}
 	// 布尔 false 不能被当成缺失吞掉

@@ -30,7 +30,7 @@ export async function setupCheck(): Promise<EnvCheck[]> {
     { id: "singbox", name: "sing-box", status: "pass", detail: "版本 1.12.4（最低要求 1.11.0）", fix: null },
     first
       ? { id: "ports", name: "端口占用", status: "fail", detail: "53 端口被 systemd-resolved 占用（DNS 劫持需要监听 1053，并由 nftables 转发 53）", fix: "sudo sed -i 's/#DNSStubListener=yes/DNSStubListener=no/' /etc/systemd/resolved.conf && sudo systemctl restart systemd-resolved" }
-      : { id: "ports", name: "端口占用", status: "pass", detail: "7890 / 7893 / 1053 可用", fix: null },
+      : { id: "ports", name: "端口占用", status: "pass", detail: "17890 / 17893 / 1053 可用", fix: null },
     { id: "tailscale", name: "Tailscale 共存", status: "warn", detail: "检测到 tailscaled，策略路由将使用表 100 / 优先级 9000，避开 5210–5270 与表 52", fix: null },
   ];
 }
@@ -47,6 +47,11 @@ export async function setupNetwork(input: SetupNetwork): Promise<Network> {
 
 export async function setupComplete(input: SetupComplete): Promise<SetupResult> {
   await sleep(1400);
+  // 完整向导在「密码」步骤只提交密码（和可选的数据库），其余配置之后走普通接口。
+  if (!input.network) {
+    await serverFetch("/api/mock/setup/complete", { method: "POST", body: JSON.stringify({ password: input.password }) });
+    return { ok: true, nodesAdded: 0, containersJoined: 0, snapshotId: null };
+  }
   const d = db();
   // 1. 网络（若上一步没点“创建”，这里补建）
   if (d.network.name !== input.network.name || d.network.status !== "ok") await setupNetwork(input.network);

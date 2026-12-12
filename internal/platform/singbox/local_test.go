@@ -288,11 +288,15 @@ func TestDelay(t *testing.T) {
 func TestDecompileRuleset(t *testing.T) {
 	l := fakeKernel(t)
 	ctx := context.Background()
-	entries, _, err := l.DecompileRuleset(ctx, []byte("SRS-fake-binary"))
+	entries, source, _, err := l.DecompileRuleset(ctx, []byte("SRS-fake-binary"))
 	if err != nil || entries != 3 {
 		t.Fatalf("decompile = %d, %v", entries, err)
 	}
-	if _, out, err := l.DecompileRuleset(ctx, []byte("garbage")); err == nil {
+	// 源 JSON 一并返回：面板靠它做本地预演，不重实现二进制格式。
+	if !strings.Contains(string(source), `"domain_suffix":["b","c"]`) {
+		t.Fatalf("source json = %s", source)
+	}
+	if _, _, out, err := l.DecompileRuleset(ctx, []byte("garbage")); err == nil {
 		t.Fatal("bad ruleset passed decompile")
 	} else if out == "" {
 		t.Fatal("decompile error output empty")

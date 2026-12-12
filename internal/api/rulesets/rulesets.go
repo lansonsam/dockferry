@@ -52,8 +52,8 @@ type Fetcher func(ctx context.Context, rawURL string, opts netfetch.Options) (*n
 type Kernel interface {
 	Available() bool
 	Running() bool
-	// DecompileRuleset 校验二进制（.srs）内容并返回规则条数。
-	DecompileRuleset(ctx context.Context, content []byte) (entries int, output string, err error)
+	// DecompileRuleset 校验二进制（.srs）内容，返回规则条数和反编译出的源 JSON。
+	DecompileRuleset(ctx context.Context, content []byte) (entries int, source []byte, output string, err error)
 	// RulesetDialer 返回指定出站的拨号器。
 	RulesetDialer(ctx context.Context, detour string) (func(context.Context, string, string) (net.Conn, error), error)
 }
@@ -329,7 +329,7 @@ func (m *Module) fetchAndValidate(ctx context.Context, id string) (rs store.Rule
 		if m.kernel == nil || !m.kernel.Available() {
 			return rs, "", 0, nil, &refreshError{kind: "unavailable", msg: "二进制规则集校验需要 sing-box 内核（请安装 sing-box 并加入 PATH，或设置 DOCKFERRY_SINGBOX）"}
 		}
-		entries, output, kerr := m.kernel.DecompileRuleset(ctx, result.Body)
+		entries, source, output, kerr := m.kernel.DecompileRuleset(ctx, result.Body)
 		if kerr != nil {
 			msg := "二进制规则集校验未通过"
 			if output != "" {
@@ -337,7 +337,10 @@ func (m *Module) fetchAndValidate(ctx context.Context, id string) (rs store.Rule
 			}
 			return rs, "", 0, nil, &refreshError{kind: "format", msg: msg, err: kerr}
 		}
-		return rs, "kernel", entries, result.Body, nil
+		// 缓存存反编译后的源 JSON 而不是原始二进制：sing-box 运行时自己下载远程二进制，
+		// 面板缓存的唯一用途是本地展开（/rules/test 预演 geosite/geoip/rule_set），
+		// 存 JSON 就不必在面板里重实现二进制格式。
+		return rs, "kernel", entries, source, nil
 	}
 	entries, err = countSourceEntries(result.Body)
 	if err != nil {

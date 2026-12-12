@@ -6,6 +6,7 @@ import { USE_MOCK } from "@/lib/api/client";
 import { useUiStore } from "@/stores/ui-store";
 
 export type ChannelName = "traffic" | "connections" | "logs" | "dns" | "events";
+export type ChannelStatus = "connecting" | "open" | "reconnecting" | "invalid";
 
 let openCount = 0;
 let reconnectCount = 0;
@@ -23,9 +24,9 @@ export function useChannel<S extends z.ZodType>(
   channel: ChannelName,
   schema: S,
   onMessage: (msg: z.output<S>) => void,
-  opts: { enabled?: boolean; query?: string } = {},
+  opts: { enabled?: boolean; query?: string; onStatus?: (status: ChannelStatus) => void } = {},
 ) {
-  const { enabled = true, query = "" } = opts;
+  const { enabled = true, query = "", onStatus } = opts;
   const handler = useRef(onMessage);
   useEffect(() => {
     handler.current = onMessage;
@@ -42,7 +43,12 @@ export function useChannel<S extends z.ZodType>(
 
     const deliver = (raw: unknown) => {
       const parsed = schema.safeParse(raw);
-      if (parsed.success) handler.current(parsed.data);
+      if (!parsed.success) {
+        onStatus?.("invalid");
+        return;
+      }
+      onStatus?.("open");
+      handler.current(parsed.data);
     };
     const setOpen = (v: boolean) => {
       if (v && !counted) openCount++;
@@ -63,6 +69,7 @@ export function useChannel<S extends z.ZodType>(
         const { subscribe } = await import("@/mocks/live");
         if (disposed) return;
         cleanup = subscribe(channel, deliver as never);
+        onStatus?.("open");
         setOpen(true);
         return;
       }
@@ -70,24 +77,31 @@ export function useChannel<S extends z.ZodType>(
       const ws = new WebSocket(`${proto}//${window.location.host}/ws/${channel}${query}`);
       ws.onopen = () => {
         retry = 0;
+        onStatus?.("open");
         setReconnecting(false);
         setOpen(true);
       };
       ws.onmessage = (ev) => {
+        let raw: unknown;
         try {
-          deliver(JSON.parse(String(ev.data)));
+          raw = JSON.parse(String(ev.data));
         } catch {
-          /* 忽略非 JSON */
+          onStatus?.("invalid");
+          return;
         }
+        deliver(raw);
       };
       ws.onclose = () => {
         setOpen(false);
         if (disposed || document.hidden) return;
+        onStatus?.("reconnecting");
         setReconnecting(true);
         const delay = Math.min(30_000, 1000 * 2 ** retry++);
         retryTimer = setTimeout(connect, delay);
       };
       cleanup = () => {
+        ws.onopen = null;
+        ws.onmessage = null;
         ws.onclose = null;
         ws.close();
       };
@@ -113,5 +127,5 @@ export function useChannel<S extends z.ZodType>(
       document.removeEventListener("visibilitychange", onVisibility);
       disconnect();
     };
-  }, [channel, schema, enabled, query]);
+  }, [channel, schema, enabled, query, onStatus]);
 }

@@ -30,8 +30,10 @@ export type Ruleset = z.infer<typeof rulesetSchema>;
 export const rulesetListSchema = z.array(rulesetSchema);
 export const rulesetRefreshSchema = rulesetSchema.extend({ validation: z.enum(["structure_only", "kernel"]) });
 
-const SAGER = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set";
-const SAGER_IP = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set";
+// 走 jsdelivr 镜像（同一份 GitHub rule-set 分支）：国内直连 raw.githubusercontent.com 基本不通，
+// jsdelivr 国内外都能直连，规则集默认直连下载时不依赖节点可用。
+const SAGER = "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set";
+const SAGER_IP = "https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set";
 /** 内置常用规则集（一键添加） */
 export const BUILTIN_RULESETS: { tag: string; url: string; desc: string }[] = [
   { tag: "geosite-cn", url: `${SAGER}/geosite-cn.srs`, desc: "中国大陆常见域名" },

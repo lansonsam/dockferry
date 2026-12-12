@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { connectionsSnapshotSchema, logLineSchema, systemEventSchema, trafficTickSchema, type ConnectionsSnapshot, type SystemEvent, type TrafficTick } from "@/schemas/monitor";
 import { dnsLogSchema } from "@/schemas/dns";
-import { useChannel } from "./use-websocket";
+import { useChannel, type ChannelStatus } from "./use-websocket";
 
 const logBatch = z.union([z.array(logLineSchema), logLineSchema.transform((l) => [l])]);
 const dnsBatch = z.union([z.array(dnsLogSchema), dnsLogSchema.transform((l) => [l])]);
@@ -98,6 +98,7 @@ export function useLogStream(paused: boolean, max = 5000) {
 
 export function useDnsStream(paused: boolean, max = 5000) {
   const s = useRingStream<z.output<typeof dnsLogSchema>>(max, paused);
-  useChannel("dns", dnsBatch, s.push);
-  return s;
+  const [channelStatus, setChannelStatus] = useState<ChannelStatus>("connecting");
+  useChannel("dns", dnsBatch, s.push, { onStatus: setChannelStatus });
+  return { ...s, channelStatus };
 }

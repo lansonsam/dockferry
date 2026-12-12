@@ -28,6 +28,7 @@ type fakeContainer struct {
 	id, name, mode string
 	labels         map[string]string
 	env            []string
+	dns            []string
 	nets           map[string]docker.Endpoint
 }
 
@@ -72,7 +73,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"Id": c.id, "Name": "/" + c.name,
-			"Config": map[string]any{"Env": c.env, "Labels": c.labels}, "HostConfig": map[string]any{"NetworkMode": c.mode},
+			"Config": map[string]any{"Env": c.env, "Labels": c.labels}, "HostConfig": map[string]any{"NetworkMode": c.mode, "Dns": c.dns},
 			"NetworkSettings": map[string]any{"Networks": c.nets}})
 	case strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/restart"):
 		if f.find(strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/restart")) == nil {
@@ -297,6 +298,28 @@ func TestNetworkLifecycle(t *testing.T) {
 	fd.networks["dockferry-net"].Labels = map[string]string{}
 	if v, _ := s.Network(ctx); v.Status != "drift" || !strings.Contains(strings.Join(v.Drift, ""), "不是 DockFerry 创建的") {
 		t.Fatalf("drift %+v", v)
+	}
+}
+
+// 加入网络不会改变 Docker 的 DNS 配置，详情页不能根据是否已代理推断 DNS 路径。
+func TestContainerConfiguredDNS(t *testing.T) {
+	s, fd, _, _ := newTestService(t)
+	c := fd.add("c1", "web")
+	c.nets[DefaultNetwork().Name] = docker.Endpoint{IPAddress: "172.30.0.7"}
+	c.env = []string{"PASSWORD=secret"}
+	d, err := s.Container(t.Context(), "web")
+	if err != nil || !d.Proxied || d.ConfiguredDNS == nil || len(d.ConfiguredDNS) != 0 {
+		t.Fatalf("未指定 DNS 的代理容器应返回空数组，错误 %v", err)
+	}
+	if len(d.Env) != 1 || d.Env[0] != "PASSWORD=******" {
+		t.Fatal("容器详情必须保留环境变量脱敏")
+	}
+	fd.mu.Lock()
+	c.dns = []string{"172.30.0.1", "192.168.1.2"}
+	fd.mu.Unlock()
+	d, err = s.Container(t.Context(), "c1")
+	if err != nil || strings.Join(d.ConfiguredDNS, ",") != "172.30.0.1,192.168.1.2" {
+		t.Fatalf("未按 Docker 配置顺序返回 DNS，错误 %v", err)
 	}
 }
 

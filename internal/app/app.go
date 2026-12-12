@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"dockferry.local/core/internal/api/access"
@@ -87,19 +88,20 @@ type App struct {
 	kernel  *singbox.Local
 	gateway *gateway.Service
 	router  *httpx.Router
+	ws      *httpx.WebSockets
 	handler http.Handler
 	tokens  *tokens.Module // 同时是 Router 的令牌校验器
 	access  *access.Module // 同时是最外层的来源过滤
 
-	// 后台任务（流量归档）随 App 启停：ctx 取消即是面板关闭信号，长连接据此退出。
-	ctx     context.Context
-	stop    context.CancelFunc
-	bgDone  chan struct{}
-	traffic *traffic.Collector
+	// 后台任务共享取消信号，数据库要等最后一次流量归档和网关、DNS 订阅退出后才能关闭。
+	ctx       context.Context
+	stop      context.CancelFunc
+	workers   sync.WaitGroup
+	closeOnce sync.Once
+	traffic   *traffic.Collector
 
 	dns        *dnsfront.Server // 内置 DNS 前端（dns.go）
 	dnsInbound string
-	dnsStop    func()
 }
 
 // 流量采集周期；集成测试在同包内调小。
@@ -141,17 +143,13 @@ func New(cfg Config) (*App, error) {
 	} else if discarded, err = db.DiscardIncomplete(); err != nil {
 		return nil, fmt.Errorf("discard incomplete setup: %w", err)
 	}
+	cfg.Singbox.DataDir = cfg.DataDir
 	a := &App{
 		origin: origins, dataDir: cfg.DataDir, singbox: cfg.Singbox, start: time.Now(),
 		logs: logbuf.New(), bus: eventbus.New(), session: sessions, db: db,
-		bgDone: make(chan struct{}),
 	}
 	a.ctx, a.stop = context.WithCancel(context.Background())
-	a.kernel = singbox.NewLocal(singbox.Options{
-		DataDir: cfg.DataDir, Binary: cfg.Singbox.Binary, Args: cfg.Singbox.Args,
-		ClashAPI: cfg.Singbox.ClashAPI, ReadyWait: cfg.Singbox.ReadyWait,
-		TestURL: cfg.Singbox.TestURL, DelayMs: cfg.Singbox.DelayMs, EchoAPIs: cfg.Singbox.EchoAPIs,
-	})
+	a.kernel = singbox.NewLocal(cfg.Singbox)
 	a.dnsInbound = defaultDNSInbound(cfg.DNSInbound)
 	a.gateway = gateway.New(docker.New(cfg.DockerSocket), netfilter.New(), func() (gateway.Store, error) {
 		if db := a.db.DB(); db != nil {
@@ -176,6 +174,9 @@ func New(cfg Config) (*App, error) {
 	mux := http.NewServeMux()
 	a.router = httpx.NewRouter(mux, sessions)
 	a.router.UseTokens(a.tokens)
+	a.ws = a.router.WebSockets(a.origin, func(r *http.Request) bool {
+		return a.session.KeyValid(session.Key(r))
+	})
 	// 流量采集器先于模块创建：容器页的实时速度直接读它。来源 IP → 容器名由 gateway 解析。
 	a.traffic = traffic.NewCollector(a.kernel, trafficStore{a.db}, a.gateway, a.logs, trafficSample, trafficFlush)
 	for _, m := range a.modules() {
@@ -195,14 +196,11 @@ func New(cfg Config) (*App, error) {
 	if cfg.AutoStartKernel && sessions.Initialized() {
 		a.autoStartKernel(a.ctx)
 	}
-	go a.gateway.Run(a.ctx)
+	a.workers.Go(func() { a.gateway.Run(a.ctx) })
 	if cfg.Dev {
 		a.handler = devtools.AccessLog(a.handler, mux, a.router.Routes, log.Default())
 	}
-	go func() {
-		defer close(a.bgDone)
-		a.traffic.Run(a.ctx)
-	}()
+	a.workers.Go(func() { a.traffic.Run(a.ctx) })
 	return a, nil
 }
 
@@ -210,45 +208,45 @@ func New(cfg Config) (*App, error) {
 // config 模块只实例化一次：应用流水线的互斥锁在模块实例上，
 // 快照恢复和手动应用必须串行，不能让两个实例各锁各的。
 func (a *App) modules() []httpx.Module {
-	configMod := config.New(configStore{a.db}, a.kernelInstance(), a.bus, a.logs).SetDNSInbound(a.dnsInbound)
+	configMod := config.New(configStore{a.db}, a.kernel, a.bus, a.logs).SetDNSInbound(a.dnsInbound)
 	rulesetsMod := rulesets.New(rulesetsStore{a.db}, a.bus, func(ctx context.Context, url string, opts netfetch.Options) (*netfetch.Result, error) {
 		return rulesetFetch(ctx, url, opts)
-	}, a.kernelInstance())
+	}, a.kernel)
 	return []httpx.Module{
 		// M1 面板
 		health.New(),
-		version.New(a.kernelInstance()),
-		setup.New(buildinfo.Version, a.session, a.db, a.logs, a.gateway, a.kernelInstance()),
+		version.New(a.kernel),
+		setup.New(buildinfo.Version, a.session, a.db, a.logs, a.gateway, a.kernel, portCheck{a}),
 		auth.New(a.session, a.logs, a.bus),
 		overview.New(buildinfo.Version, a.start, a.dynamicFeatures, gatewayOverview{a}),
-		logs.New(a.origin, a.logs, a.session),
+		logs.New(a.ws, a.logs),
 		// M2 代理配置
 		settings.New(settingsStore{a.db}, a.bus),
-		egress.New(a.kernelInstance()),
-		nodes.New(nodesStore{a.db}, a.bus, a.kernelInstance()),
+		egress.New(a.kernel),
+		nodes.New(nodesStore{a.db}, a.bus, a.kernel),
 		subscriptions.New(subscriptionsStore{a.db}, subscriptionFetch, a.bus),
-		groups.New(groupsStore{a.db}, a.bus, a.kernelInstance()),
+		groups.New(groupsStore{a.db}, a.bus, a.kernel),
 		rules.New(rulesStore{a.db}, a.bus),
 		rulesetsMod,
 		configMod,
 		snapshots.New(configStore{a.db}, configApplier{configMod}),
-		core.New(a.start, a.db, a.logs, a.logs, a.kernelInstance(), geoRefresher{a.db, rulesetsMod}, a.bus),
+		core.New(a.start, a.db, a.logs, a.logs, a.kernel, geoRefresher{a.db, rulesetsMod}, a.bus),
 		// M3 容器
 		containers.New(a.gateway, &containerMonitor{kernel: a.kernel, names: a.gateway, db: trafficStore{a.db}, speeds: a.traffic}, containerDNS{a.dns}),
 		network.New(a.gateway),
 		// M4 DNS
-		dnsservers.New(dnsStore{a.db}, a.bus, a.kernelInstance()),
+		dnsservers.New(dnsStore{a.db}, a.bus, a.kernel),
 		dnsrules.New(dnsStore{a.db}, a.bus),
 		dnsrecords.New(dnsStore{a.db}, a.bus),
 		dnsfilters.New(dnsStore{a.db}, a.bus, func(ctx context.Context, url string, opts netfetch.Options) (*netfetch.Result, error) {
 			return dnsFetch(ctx, url, opts)
 		}, a.dns, a.logs),
 		dnssettings.New(settingsStore{a.db}, a.bus, a.dns),
-		dnsquerylog.New(a.origin, a.dns, a.session),
+		dnsquerylog.New(a.ws, a.dns),
 		// M5 监控
-		connections.New(a.origin, a.kernelInstance(), a.gateway, a.session, a.ctx.Done()),
-		traffic.New(a.origin, a.kernelInstance(), trafficStore{a.db}, a.session, a.ctx.Done()),
-		events.New(a.origin, a.bus, a.session, a.ctx.Done()),
+		connections.New(a.ws, a.kernel, a.gateway, a.ctx.Done()),
+		traffic.New(a.ws, a.kernel, trafficStore{a.db}, a.ctx.Done()),
+		events.New(a.ws, a.bus, a.ctx.Done()),
 		// M6 运维
 		a.tokens,
 		a.access,
@@ -275,14 +273,16 @@ func (a *App) Handler() http.Handler { return a.handler }
 // Routes 返回所有模块注册的路由（含占位），用于启动日志和测试。
 func (a *App) Routes() []httpx.RouteInfo { return a.router.Routes() }
 
-// Close 通知所有长连接退出（在 http.Server.Shutdown 之前调用）；
-// 先等流量采集器写完最后一批，再关数据库。可重复调用。
+// Close 在 HTTP 停止接收请求后调用。WebSocket 已脱离 HTTP 服务，由各频道响应关闭信号。
 func (a *App) Close() {
-	a.closeDNS()
-	a.stop()
-	<-a.bgDone
-	a.logs.Close()
-	a.db.Close()
+	a.closeOnce.Do(func() {
+		a.stop()
+		a.dns.Close()
+		a.logs.Close()
+		a.ws.Drain()
+		a.workers.Wait()
+		a.db.Close()
+	})
 }
 
 // Database 返回数据库状态（不含连接串），用于启动日志。
@@ -322,8 +322,3 @@ func (a *App) autoStartKernel(ctx context.Context) {
 	a.logs.Info("core", "已用上次应用的配置启动 sing-box")
 	a.bus.Publish(eventbus.CoreStateChanged, map[string]any{"running": true})
 }
-
-// kernel 返回共享的本地内核实例（在 New 里装配，DataDir 已注入）。
-// 所有模块共用一个实例——Running/StartedAt/Select 看到的是同一个内核进程。
-func (a *App) kernelInstance() *singbox.Local { return a.kernel }
-

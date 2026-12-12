@@ -242,7 +242,7 @@ function RuleTester({ onHighlight }: { onHighlight: (id: string | null) => void 
   });
   const sources = (containers ?? []).flatMap((c) => c.networks.filter((n) => n.proxy).map((n) => ({ name: c.name, ip: n.ip })));
   return (
-    <Section title="规则测试器" description="预演草稿规则。端口规则需要显式填写端口，自动策略组由内核决定。" className="scroll-mt-16">
+    <Section title="规则测试器" description="预演草稿规则。GeoSite/GeoIP/规则集按本地缓存展开（在「规则集」页刷新后可用），端口规则需要显式填写端口，自动策略组由内核决定。" className="scroll-mt-16">
       <form
         id="tester"
         className="flex flex-col gap-2 sm:flex-row"
@@ -271,8 +271,12 @@ function RuleTester({ onHighlight }: { onHighlight: (id: string | null) => void 
               <span>
                 命中第 <b className="font-mono">{(result.index ?? 0) + 1}</b> 条 <Badge variant="secondary" className="font-mono">{result.matched.type}</Badge>
               </span>
+            ) : result.inconclusive ? (
+              <span className="text-muted-foreground">
+                无法确定：途中有规则无法完整预演（规则集未缓存或目标 IP 未知），真实内核可能命中它们；若都不命中则走默认出站「{result.outbound}」。在「规则集」页刷新缓存后可精确预演
+              </span>
             ) : (
-              <span className="text-muted-foreground">未命中规则，走默认出站「节点选择」</span>
+              <span className="text-muted-foreground">未命中规则，走默认出站「{result.outbound}」</span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">

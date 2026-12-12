@@ -1,7 +1,7 @@
 import type { Connection, ConnectionsSnapshot, LogLine, SystemEvent, TrafficTick } from "@/schemas/monitor";
 import type { DnsLog, DnsLogStatus } from "@/schemas/dns";
 import { db } from "./db";
-import { containerIpMap } from "./seed";
+import { containerIpMap, dnsBypassContainer } from "./seed";
 import { ADS_DOMAINS, fakeResolve, routeFor } from "./match";
 import { pick, randInt, rnd, uid, weighted } from "./random";
 
@@ -105,7 +105,7 @@ function tickConnections() {
 const QTYPES = [["A", 60], ["AAAA", 25], ["HTTPS", 10], ["TXT", 2], ["PTR", 3]] as const;
 function newDnsLog(fixed?: { name: string; ip: string }): DnsLog {
   const d = db().applied;
-  const c = fixed ?? pick(activeClients().clients);
+  const c = fixed ?? pick(activeClients().clients.filter((client) => client.name !== dnsBypassContainer));
   const ads = rnd() < 0.09;
   const domain = ads ? pick(ADS_DOMAINS) : rnd() < 0.85 ? pick(CONTAINER_DOMAINS[c.name] ?? COMMON) : pick(COMMON);
   const qtype = weighted(QTYPES);

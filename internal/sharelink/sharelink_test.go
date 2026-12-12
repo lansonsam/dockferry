@@ -156,6 +156,23 @@ func TestParseSS(t *testing.T) {
 	if err != nil || pn["plugin"] != "obfs-local;obfs=http" || pn["method"] != "2022-blake3-aes-128-gcm" {
 		t.Fatalf("plugin = %v, %v", pn, err)
 	}
+
+	// simple-obfs 旧名归一化成 sing-box 的 obfs-local；参数保持「k=v;k=v」。
+	legacyPlugin := "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:key")) +
+		"@example.com:8388/?plugin=" + "simple-obfs%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#x"
+	lp, err := Parse(legacyPlugin)
+	if err != nil || lp["plugin"] != "obfs-local;obfs=http;obfs-host=cdn.example.com" {
+		t.Fatalf("legacy plugin = %v, %v", lp, err)
+	}
+	// sing-box 不支持的插件在导入校验阶段就丢掉
+	if err := validate(lp); err != nil {
+		t.Fatalf("obfs-local should pass validation: %v", err)
+	}
+	bad := map[string]any{"protocol": "shadowsocks", "name": "x", "server": "a", "port": 8388,
+		"method": "aes-256-gcm", "password": "p", "plugin": "kcptun;key=x"}
+	if err := validate(bad); err == nil {
+		t.Fatal("unsupported plugin should fail validation")
+	}
 }
 
 func TestParseHysteria2(t *testing.T) {

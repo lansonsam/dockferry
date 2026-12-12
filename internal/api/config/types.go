@@ -61,7 +61,7 @@ type generalSettings struct {
 func defaultGeneral() generalSettings {
 	return generalSettings{
 		DefaultMode: "rule", Mode: "rule",
-		MixedPort: 7890, TProxyPort: 7893,
+		MixedPort: 17890, TProxyPort: 17893,
 		AllowLan: true, LogLevel: "info", Sniff: true,
 		DelayTestURL: "https://www.gstatic.com/generate_204", DelayTimeoutMs: 5000,
 		SubscriptionDetour: "节点选择",

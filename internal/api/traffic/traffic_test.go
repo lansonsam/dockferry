@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"dockferry.local/core/internal/httpx"
 	"dockferry.local/core/internal/store"
 )
 
@@ -82,7 +81,7 @@ func (m memHistory) TrafficHistory(_ context.Context, dim string, from, to int64
 }
 
 func TestHistoryHandlerValidation(t *testing.T) {
-	m := New(httpx.MustParseOrigins("http://localhost"), nil, memHistory{}, nil, nil)
+	m := New(nil, nil, memHistory{}, nil)
 	for _, q := range []string{"range=1y", "groupBy=rule", "range=24h&groupBy=nodes"} {
 		rec := httptest.NewRecorder()
 		m.history(rec, httptest.NewRequest(http.MethodGet, "/api/v1/traffic/history?"+q, nil))

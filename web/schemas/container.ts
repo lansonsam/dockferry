@@ -27,6 +27,8 @@ export type Container = z.infer<typeof containerSchema>;
 export const containerListSchema = z.array(containerSchema);
 
 export const containerDetailSchema = containerSchema.extend({
+  /** Docker HostConfig.Dns，空数组表示默认。旧版 core 未返回时保持未知。 */
+  configuredDns: z.array(z.string()).optional(),
   traffic24h: z.array(z.object({ t: z.string(), up: z.number(), down: z.number() })),
   recentDns: z.array(
     z.object({ time: z.string(), domain: z.string(), qtype: z.string(), status: z.string(), answer: z.string() }),

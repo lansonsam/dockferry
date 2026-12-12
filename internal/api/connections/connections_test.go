@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"dockferry.local/core/internal/httpx"
 	"dockferry.local/core/internal/platform/singbox"
 )
 
@@ -123,7 +122,7 @@ func newModule(t *testing.T) (*Module, *fakeKernel, *[]string) {
 	}))
 	t.Cleanup(srv.Close)
 	k := &fakeKernel{ClashClient: singbox.ClashClient{Addr: strings.TrimPrefix(srv.URL, "http://")}, running: true}
-	return New(httpx.MustParseOrigins("http://localhost"), k, nil, nil, nil), k, &deletes
+	return New(nil, k, nil, nil), k, &deletes
 }
 
 func do(m *Module, h http.HandlerFunc, path, body string, id string) *httptest.ResponseRecorder {

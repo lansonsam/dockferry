@@ -23,6 +23,7 @@ import { useLogStore } from "@/stores/log-store";
 import type { DnsLog, DnsLogStatus } from "@/schemas/dns";
 import { cn, formatClock } from "@/lib/utils";
 import { useDnsConfigMutation } from "./dns-config-form";
+import { DnsEmpty } from "./dns-empty";
 
 const STATUS: Record<DnsLogStatus, { label: string; cls: string }> = {
   ok: { label: "正常", cls: "bg-success" },
@@ -36,10 +37,11 @@ const ALL = "__all";
 export function DnsLogsPage() {
   const paused = useLogStore((s) => s.paused.dns);
   const togglePaused = useLogStore((s) => s.togglePaused);
-  const { items, buffered, clear } = useDnsStream(paused);
+  const { items, buffered, clear, channelStatus } = useDnsStream(paused);
   const [kw, setKw] = useState("");
   const [status, setStatus] = useState(ALL);
   const [client, setClient] = useState(ALL);
+  const filtered = !!kw || status !== ALL || client !== ALL;
   const [ruleFor, setRuleFor] = useState<string | null>(null);
   const [outbound, setOutbound] = useState("节点选择");
   const { data: dnsConfig } = useDnsConfig();
@@ -152,7 +154,22 @@ export function DnsLogsPage() {
           ))}
         </div>
       </div>
-      <LiveTable rows={rows} columns={columns} getRowId={(r) => r.id} globalFilter={kw} initialHidden={["qtype", "upstream", "answer"]} minWidth={760} empty={<p className="text-center text-sm text-muted-foreground">{paused ? "已暂停" : "等待查询…"}</p>} />
+      {channelStatus === "reconnecting" && <p role="status" className="mb-2 text-sm text-warning">DNS 日志连接已断开，正在重连。请确认反向代理支持 /ws/dns 的 WebSocket 连接。</p>}
+      {channelStatus === "invalid" && <p role="alert" className="mb-2 text-sm text-warning">收到的 DNS 日志格式不兼容，请检查面板和 core 版本。</p>}
+      <LiveTable
+        rows={rows} columns={columns} getRowId={(r) => r.id} globalFilter={kw}
+        initialHidden={["qtype", "upstream", "answer"]} minWidth={760}
+        empty={
+          paused ? <p className="text-center text-sm text-muted-foreground">已暂停</p>
+          : filtered ? (
+            <div className="text-center text-sm text-muted-foreground">
+              没有符合筛选条件的查询
+              <Button size="sm" variant="link" onClick={() => { setKw(""); setClient(ALL); setStatus(ALL); }}>清除筛选</Button>
+            </div>
+          ) : channelStatus === "open" ? <DnsEmpty />
+          : <p className="text-center text-sm text-muted-foreground">{channelStatus === "connecting" ? "正在连接查询日志…" : "暂无可显示的记录"}</p>
+        }
+      />
       <Dialog open={!!ruleFor} onOpenChange={(v) => !v && setRuleFor(null)}>
         <DialogContent>
           <DialogHeader>

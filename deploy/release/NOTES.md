@@ -1,19 +1,24 @@
 DockFerry：开源 sing-box 网关面板，按 Docker 容器分流 + 分流 DNS + 监控。
 
-## 本版变化（v1.0.1）
+## v1.1.0 更新与修复
 
-- 国内安装加速：镜像同时发布到 Docker Hub（`lansonsam/dockferry-core` / `-web`），安装脚本连不上 GitHub 时自动改用，可配合 Docker 的 `registry-mirrors` 加速；`DOCKFERRY_REGISTRY=ghcr|dockerhub` 可手动指定。
-- 安装脚本内置 compose.yaml，安装时只需要下载脚本本身。
+- **容器 DNS**　修复已加入代理网络的容器在没有查询记录时被误报为“未走代理网络”的问题。容器详情显示 Docker 显式配置的上游。日志页区分暂停、筛选无结果、连接中断与监听失败，并按实际网关给出对照测试命令。此次更新不会改写容器的 DNS。
+- **初始化向导**　支持在登录后检查宿主机环境和端口、创建代理网络、导入订阅或分享链接、选择 DNS 预设并接入容器。部分容器接入失败时会保留成功项，显示失败数量和原因。
+- **规则预演**　可使用本地缓存匹配 GeoSite、GeoIP 和自定义规则集。缺少缓存或解析信息时会提示结果无法确定，避免将默认出站当作已验证的结论。
+- **订阅与内核**　支持从内网自托管服务拉取订阅。修正 Shadowsocks 的 simple-obfs 名称和插件参数转换，以及直连规则集下载配置导致的内核校验失败。
+- **实时监控**　统一实时频道的会话复查和关闭流程。停止服务时等待后台任务退出，减少日志和数据库资源冲突。
+
+## 从 v1.0.x 升级
+
+1. 先备份数据目录。使用外部 PostgreSQL 时还需单独备份数据库。正常升级无需卸载或清空数据。
+2. 新安装默认使用混合代理端口 `17890` 和透明代理端口 `17893`。已保存自定义端口的实例请以面板设置为准。
+3. 数据库迁移 v7 会清空旧的二进制规则集预演缓存，保留规则集定义和源格式缓存。升级后请在「规则集」页刷新二进制规则集，再做本地预演。运行中的内核独立下载规则集。
 
 ## 安装
 
 要求 Linux amd64、Docker 28+（带 compose 插件）、nftables 和内核模块 `nft_tproxy`。
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh | sudo bash
-# 国内网络：
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lansonsam/dockferry/main/install.sh | sudo bash
-```
+下载本页附件 `install.sh` 后运行 `sudo env DOCKFERRY_VERSION=1.1.0 bash install.sh`。国内网络可使用 [README 的加速安装命令](https://github.com/lansonsam/dockferry/blob/v1.1.0/README.md#国内加速安装)，校验脚本后从 Docker Hub 拉取固定版本镜像。
 
 安装时输入这台机器的内网地址，之后在局域网浏览器打开 `http://<内网地址>:3088`，按向导创建管理员。
 
@@ -33,4 +38,4 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lansonsam/dockfe
 
 - 只提供 amd64 镜像；只处理 IPv4 分流。
 - 面板内升级 sing-box（`POST /core/upgrade`）未实现，升级 = 换镜像版本。
-- Docker 内置 DNS（127.0.0.11）不经过受管网络，需要 DNS 日志 / 过滤的容器请设 `dns: 172.30.0.1`。
+- Docker 内置解析器、应用缓存或加密 DNS 都可能影响可见的查询数量。请在「容器详情 → 最近 DNS」对比默认解析和指定网关解析，再决定是否需要修改 Compose 服务的 DNS。

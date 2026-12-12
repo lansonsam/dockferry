@@ -24,8 +24,9 @@ type Kernel interface {
 	// EgressIP 查询直连/代理出口的 IP 和地区（best-effort，依赖外部 echo 服务）。
 	EgressIP(ctx context.Context, viaProxy bool) (ip, country, countryCode string, err error)
 	// DecompileRuleset 用 sing-box rule-set decompile 校验二进制（.srs）规则集内容，
-	// 返回反编译出的规则条数；格式非法时 err 非空（ErrCheckFailed），output 带内核输出。
-	DecompileRuleset(ctx context.Context, content []byte) (entries int, output string, err error)
+	// 返回反编译出的规则条数和源 JSON（面板用它做本地规则预演，不必重实现二进制格式）；
+	// 格式非法时 err 非空（ErrCheckFailed），output 带内核输出。
+	DecompileRuleset(ctx context.Context, content []byte) (entries int, source []byte, output string, err error)
 }
 
 // ErrUnavailable 表示没有找到 sing-box 可执行文件。信息面向用户，用中文。

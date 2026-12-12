@@ -623,32 +623,33 @@ func queryEcho(ctx context.Context, client *http.Client, api string) (ip, countr
 }
 
 // DecompileRuleset 用 sing-box rule-set decompile 校验二进制规则集：
-// 内容写进临时 .srs 文件，反编译成源 JSON 后统计规则条数。
+// 内容写进临时 .srs 文件，反编译成源 JSON 后统计规则条数，源 JSON 一并返回
+// （面板缓存它做本地规则预演，sing-box 运行时仍自行下载二进制，面板不重实现二进制格式）。
 // 版本不兼容（旧内核没有 rule-set 子命令）和格式非法一样如实返回错误。
-func (l *Local) DecompileRuleset(ctx context.Context, content []byte) (int, string, error) {
+func (l *Local) DecompileRuleset(ctx context.Context, content []byte) (int, []byte, string, error) {
 	bin, err := l.lookup()
 	if err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	dir := l.dir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	in, err := os.CreateTemp(dir, "ruleset-*.srs")
 	if err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	defer os.Remove(in.Name())
 	if _, err := in.Write(content); err != nil {
 		in.Close()
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	if err := in.Close(); err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	out, err := os.CreateTemp(dir, "ruleset-*.json")
 	if err != nil {
-		return 0, "", err
+		return 0, nil, "", err
 	}
 	outPath := out.Name()
 	out.Close()
@@ -656,19 +657,19 @@ func (l *Local) DecompileRuleset(ctx context.Context, content []byte) (int, stri
 	defer os.Remove(outPath)
 	text, err := l.runSimple(ctx, bin, "rule-set", "decompile", in.Name(), "-o", outPath)
 	if err != nil {
-		return 0, strings.TrimSpace(text), fmt.Errorf("%w: %s", ErrCheckFailed, strings.TrimSpace(text))
+		return 0, nil, strings.TrimSpace(text), fmt.Errorf("%w: %s", ErrCheckFailed, strings.TrimSpace(text))
 	}
 	data, err := os.ReadFile(outPath)
 	if err != nil {
-		return 0, strings.TrimSpace(text), fmt.Errorf("读取反编译结果失败: %w", err)
+		return 0, nil, strings.TrimSpace(text), fmt.Errorf("读取反编译结果失败: %w", err)
 	}
 	var doc struct {
 		Rules []map[string]json.RawMessage `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil || doc.Rules == nil {
-		return 0, strings.TrimSpace(text), fmt.Errorf("%w: 反编译结果不是合法规则集", ErrCheckFailed)
+		return 0, nil, strings.TrimSpace(text), fmt.Errorf("%w: 反编译结果不是合法规则集", ErrCheckFailed)
 	}
-	return countRuleEntries(doc.Rules), strings.TrimSpace(text), nil
+	return countRuleEntries(doc.Rules), data, strings.TrimSpace(text), nil
 }
 
 // countRuleEntries 统计规则集的实际条目数。version 1 规则集的 rule 是头字段

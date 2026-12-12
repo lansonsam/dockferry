@@ -65,6 +65,28 @@ func parse(t *testing.T, data []byte) map[string]any {
 	return m
 }
 
+// 带插件的 ss 节点：拆成 sing-box 的 plugin（名字）+ plugin_opts（参数串）。
+func TestGenerateSSPluginSplit(t *testing.T) {
+	in := baseInput()
+	in.Nodes[0]["options"] = map[string]any{
+		"method": "aes-256-gcm", "password": "secret", "plugin": "obfs-local;obfs=http;obfs-host=cdn.example.com"}
+	_, compact, errs := Generate(in)
+	if len(errs) > 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	cfg := parse(t, compact)
+	for _, ob := range cfg["outbounds"].([]any) {
+		m := ob.(map[string]any)
+		if m["type"] == "shadowsocks" {
+			if m["plugin"] != "obfs-local" || m["plugin_opts"] != "obfs=http;obfs-host=cdn.example.com" {
+				t.Fatalf("plugin split = %v / %v", m["plugin"], m["plugin_opts"])
+			}
+			return
+		}
+	}
+	t.Fatal("no shadowsocks outbound found")
+}
+
 func TestGenerateBasicStructure(t *testing.T) {
 	pretty, compact, errs := Generate(baseInput())
 	if len(errs) > 0 {
@@ -160,8 +182,9 @@ func TestGenerateBasicStructure(t *testing.T) {
 	if rs["type"] != "remote" || rs["tag"] != "geosite-cn" || rs["update_interval"] != "24h" {
 		t.Fatalf("rule_set entry = %v", rs)
 	}
-	if hc, _ := rs["http_client"].(map[string]any); hc["detour"] != "direct" {
-		t.Fatalf("rule_set http_client = %v", rs["http_client"])
+	// 直连下载不写 http_client：sing-box 1.14 拒绝 detour 指向空的 direct 出站（NAS 实测启动失败）。
+	if _, ok := rs["http_client"]; ok {
+		t.Fatalf("直连规则集不应生成 http_client: %v", rs["http_client"])
 	}
 	if _, ok := rs["download_detour"]; ok {
 		t.Fatal("download_detour 已弃用，不应再生成")
@@ -177,7 +200,7 @@ func TestGenerateBasicStructure(t *testing.T) {
 		t.Fatalf("inbounds = %d", len(inbounds))
 	}
 	mixed := inbounds[0].(map[string]any)
-	if mixed["type"] != "mixed" || mixed["listen_port"] != float64(7890) || mixed["listen"] != "0.0.0.0" {
+	if mixed["type"] != "mixed" || mixed["listen_port"] != float64(17890) || mixed["listen"] != "0.0.0.0" {
 		t.Fatalf("mixed inbound = %v", mixed)
 	}
 
@@ -604,8 +627,8 @@ func TestGenerateFetchInbound(t *testing.T) {
 	}
 	for _, x := range cfg["route"].(map[string]any)["rule_set"].([]any) {
 		m := x.(map[string]any)
-		if m["tag"] == "geosite-y" && m["http_client"].(map[string]any)["detour"] != "direct" {
-			t.Fatalf("空 detour 应按直连: %v", m)
+		if _, ok := m["http_client"]; m["tag"] == "geosite-y" && ok {
+			t.Fatalf("空 detour 应按直连、不写 http_client: %v", m)
 		}
 	}
 

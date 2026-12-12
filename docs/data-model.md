@@ -45,7 +45,7 @@
 | `nodes` | node.ts | 节点名唯一（迁移 v3）。公共字段单列，协议字段（含密钥）在 `options`，CRUD 响应和脱敏导出均隐藏凭据 |
 | `proxy_groups` | group.ts | `tag` 唯一；`members` 为 JSON 数组 |
 | `rules` | rule.ts | 命中数是运行时统计，不入库 |
-| `rulesets` | ruleset.ts | `tag` 唯一。迁移 v4 增加源文件缓存 `content` 和并发校验版本 `refresh_version`，并清除没有对应内容的旧刷新记录 |
+| `rulesets` | ruleset.ts | `tag` 唯一。迁移 v4 增加缓存 `content` 和并发校验版本 `refresh_version`，并清除没有对应内容的旧刷新记录。迁移 v7 起 binary 规则集缓存的是反编译后的源 JSON（不再是原始 .srs 二进制），旧二进制缓存被清空：缓存的唯一消费者是 `/rules/test` 的本地预演（sing-box 运行时自行下载远程二进制，不读面板缓存） |
 | `dns_servers`、`dns_rules`、`dns_records` | dns.ts | 资源表即草稿；上游测速延迟放内存，不入库；查询日志、统计放内存，重启清零 |
 | `dns_filters` | dns.ts | 运行时数据：不进草稿、不进快照（`config_revisions.source` 不含它，快照恢复不回滚过滤列表）。迁移 v6 增加规范化后的列表内容 `content`（每行 `S`/`E`/`AS`/`AE` + 域名：后缀 / 精确 / 例外后缀 / 例外精确）和并发校验版本 `refresh_version`，并清除没有对应内容的旧刷新记录；改 url / format 时清空内容 |
 | `container_policies` | container.ts | 按容器名记分流设置；容器列表实时读 Docker。迁移 v5 增加 `ip`：容器在 dockferry-net 里的固定地址（按来源 IP 生成路由规则，compose 重建后按名字接回同一地址） |

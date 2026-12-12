@@ -3,7 +3,7 @@
 //
 // 阶段：M5（已实现）。
 // 依赖：Kernel（platform/singbox.Local 的 /traffic 流和连接表）、Store（traffic_stats）、
-// ContainerResolver（来源 IP → 容器名，可为 nil）、Sessions、done（面板关闭信号）。
+// ContainerResolver（来源 IP → 容器名，可为 nil）、done（面板关闭信号）。
 // 事件：无
 package traffic
 
@@ -16,7 +16,6 @@ import (
 
 	"dockferry.local/core/internal/httpx"
 	"dockferry.local/core/internal/platform/singbox"
-	"dockferry.local/core/internal/session"
 	"dockferry.local/core/internal/store"
 )
 
@@ -36,47 +35,39 @@ type ContainerResolver interface {
 	NameByIP(ip string) (string, bool)
 }
 
-type Sessions interface{ KeyValid(key string) bool }
-
 type Module struct {
-	origin   *httpx.Origins
-	kernel   Kernel
-	store    Store
-	sessions Sessions
-	done     <-chan struct{}
-	now      func() time.Time
-	loc      *time.Location
+	ws     *httpx.WebSockets
+	kernel Kernel
+	store  Store
+	done   <-chan struct{}
+	now    func() time.Time
+	loc    *time.Location
 }
 
-func New(origin *httpx.Origins, kernel Kernel, st Store, sessions Sessions, done <-chan struct{}) *Module {
-	return &Module{origin: origin, kernel: kernel, store: st, sessions: sessions, done: done, now: time.Now, loc: time.Local}
+func New(ws *httpx.WebSockets, kernel Kernel, st Store, done <-chan struct{}) *Module {
+	return &Module{ws: ws, kernel: kernel, store: st, done: done, now: time.Now, loc: time.Local}
 }
 
 func (*Module) Name() string { return "traffic" }
 
 func (m *Module) Mount(r *httpx.Router) {
 	r.Handle("GET /api/v1/traffic/history", m.history)
-	r.Handle("GET /ws/traffic", m.stream)
+	r.Handle("GET /ws/traffic", m.ws.Handler(m.stream))
 }
 
 // stream 把内核 /traffic 的每秒一行转发成 trafficTickSchema。
 // 内核未运行时握手直接 409；中途流中断以 1013 关闭（断流），不补 0 冒充零流量。
 // 读内核和写客户端分两个 goroutine，中间只留最新一帧：客户端写慢时丢旧帧，不堆积。
 func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
-	if !m.origin.Allow(r.Header.Get("Origin")) {
-		httpx.WriteError(w, http.StatusForbidden, "ORIGIN_FORBIDDEN", "请求来源不允许")
-		return
-	}
 	if !m.kernel.Running() {
 		httpx.WriteError(w, http.StatusConflict, "KERNEL_NOT_RUNNING", "内核未在运行，请先应用配置")
 		return
 	}
-	conn := httpx.UpgradeWS(w, r, m.origin)
+	conn := m.ws.Upgrade(w, r)
 	if conn == nil {
 		return
 	}
 	defer conn.Close()
-	key := session.Key(r)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	latest := make(chan singbox.TrafficTick, 1)
@@ -113,18 +104,10 @@ func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
 			conn.CloseWith(httpx.WSCloseKernelDown, "kernel unavailable")
 			return
 		case t := <-latest:
-			if !m.sessions.KeyValid(key) {
-				conn.CloseWith(httpx.WSCloseSessionExpired, "session expired")
-				return
-			}
 			if err := conn.Send(t); err != nil {
 				return
 			}
 		case <-heartbeat.C:
-			if !m.sessions.KeyValid(key) {
-				conn.CloseWith(httpx.WSCloseSessionExpired, "session expired")
-				return
-			}
 			if err := conn.Ping(); err != nil {
 				return
 			}
