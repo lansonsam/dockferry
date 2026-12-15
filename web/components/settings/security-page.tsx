@@ -159,14 +159,16 @@ function AccessControlInner({ data }: { data: AccessControlValue | undefined }) 
   );
 }
 
-export function SecurityPage() {
+export function SecurityPage({ embedded }: { embedded?: boolean } = {}) {
   const gateway = useGatewayAvailable();
   // Token 与访问控制在网关就绪前单独放开（overview.features 含 security）
   const features = useFeatures();
   const security = gateway || features.has("security");
   return (
     <>
-      <PageHeader title="安全" description={security ? "密码、会话、Token 与访问限制" : "管理员密码与会话"} />
+      {!embedded && (
+        <PageHeader title="安全" description={security ? "密码、会话、Token 与访问限制" : "管理员密码与会话"} />
+      )}
       <div className="grid gap-5 lg:grid-cols-2">
         <PasswordForm />
         <Sessions />

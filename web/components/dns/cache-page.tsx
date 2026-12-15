@@ -16,7 +16,7 @@ import { dnsApi } from "@/lib/api/dns";
 import { qk } from "@/lib/query-keys";
 import { formatBytes, formatNumber, formatPercent } from "@/lib/utils";
 
-export function DnsCachePage() {
+export function DnsCachePage({ embedded }: { embedded?: boolean } = {}) {
   const [input, setInput] = useState("");
   const [q, setQ] = useState("");
   const cache = useQuery({ queryKey: qk.dns.cache(q), queryFn: () => dnsApi.cache(q) });
@@ -25,21 +25,26 @@ export function DnsCachePage() {
     invalidate: [["dns", "cache"], qk.dns.stats()],
     success: (_, d) => (d ? `已清除 ${d} 的缓存` : "DNS 缓存已清空"),
   });
+  const clearBtn = (
+    <ConfirmDialog
+      trigger={<Button variant="destructive" size="sm"><Trash2 /> 清空缓存</Button>}
+      title="清空全部 DNS 缓存？"
+      description="之后的查询会重新请求上游，短时间内解析会变慢。"
+      confirmLabel="清空"
+      onConfirm={() => clear.mutateAsync(undefined)}
+    />
+  );
+
   return (
     <>
-      <PageHeader
-        title="缓存"
-        description="清除操作立即生效"
-        actions={
-          <ConfirmDialog
-            trigger={<Button variant="destructive" size="sm"><Trash2 /> 清空缓存</Button>}
-            title="清空全部 DNS 缓存？"
-            description="之后的查询会重新请求上游，短时间内解析会变慢。"
-            confirmLabel="清空"
-            onConfirm={() => clear.mutateAsync(undefined)}
-          />
-        }
-      />
+      {!embedded ? (
+        <PageHeader title="缓存" description="清除操作立即生效" actions={clearBtn} />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">查看或清除 DNS 缓存，清除操作立即生效</p>
+          {clearBtn}
+        </div>
+      )}
       <div className="mb-8 grid gap-5 sm:grid-cols-4">
         <StatCard label="缓存条目" value={cache.data ? formatNumber(cache.data.total) : "—"} />
         <StatCard label="命中率" value={cache.data ? formatPercent(cache.data.hitRate) : "—"} />

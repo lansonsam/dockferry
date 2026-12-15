@@ -34,6 +34,7 @@ func TestNodesDelayWithKernel(t *testing.T) {
 		 VALUES ('n2', 2, 'down-01', 'shadowsocks', 'down.example.com', 443, '', '{"method":"aes-256-gcm","password":"s"}', 1, 1, 1)`,
 		`INSERT INTO nodes (id, position, name, protocol, server, port, region, options, enabled, created_at, updated_at)
 		 VALUES ('n3', 3, '停用节点', 'shadowsocks', 'x.example.com', 443, '', '{"method":"aes-256-gcm","password":"s"}', 0, 1, 1)`,
+		"UPDATE nodes SET latency_ms=77,tested_at=123 WHERE id='n3'",
 		`UPDATE proxy_groups SET members = '["香港 01","down-01"]' WHERE id = 'g1'`,
 		`UPDATE draft_state SET revision = revision + 2 WHERE id = 1`,
 	)
@@ -42,6 +43,7 @@ func TestNodesDelayWithKernel(t *testing.T) {
 	resp := post(t, srv.URL+"/api/v1/nodes/delay", `{"ids":["n1","n2","n3"]}`, cookie)
 	var results []struct {
 		ID      string `json:"id"`
+		Skipped bool
 		Latency *int64 `json:"latency"`
 	}
 	decode(t, resp, &results)
@@ -53,6 +55,9 @@ func TestNodesDelayWithKernel(t *testing.T) {
 	}
 	byID := map[string]*int64{}
 	for _, r := range results {
+		if r.Skipped != (r.ID == "n3") {
+			t.Fatal("停用标志错误")
+		}
 		byID[r.ID] = r.Latency
 	}
 	if byID["n1"] == nil || *byID["n1"] != 42 {
@@ -72,6 +77,9 @@ func TestNodesDelayWithKernel(t *testing.T) {
 	}
 	if latency != 42 || testedAt == 0 {
 		t.Fatalf("n1 row latency=%d testedAt=%d", latency, testedAt)
+	}
+	if err := db.QueryRow("SELECT latency_ms,tested_at FROM nodes WHERE id='n3'").Scan(&latency, &testedAt); err != nil || latency != 77 || testedAt != 123 {
+		t.Fatal("停用节点样本被改写")
 	}
 	// 不存在的 ID 404，空列表 400
 	resp = post(t, srv.URL+"/api/v1/nodes/delay", `{"ids":["nope"]}`, cookie)
@@ -127,6 +135,18 @@ func TestGroupsSelectAndDelay(t *testing.T) {
 	// urltest 不能手动选择
 	resp = request(t, http.MethodPut, srv.URL+"/api/v1/groups/g2/selected", `{"member":"香港 01"}`, cookie)
 	errorCode(t, resp, http.StatusBadRequest, "VALIDATION_FAILED")
+	// 全局测速不展开组成员。
+	resp = post(t, srv.URL+"/api/v1/groups/g2/delay?mode=outbound&timeoutMs=3000", "{}", cookie)
+	var outbound []struct {
+		ID      string
+		Latency int64
+	}
+	decode(t, resp, &outbound)
+	if resp.StatusCode != 200 || len(outbound) != 1 || outbound[0].ID != "g2" || outbound[0].Latency != 42 {
+		t.Fatalf("组出站测速结果异常 %v", outbound)
+	}
+	errorCode(t, post(t, srv.URL+"/api/v1/nodes/delay?target=unknown", `{"ids":["n1"]}`, cookie), 400, "VALIDATION_FAILED")
+	errorCode(t, post(t, srv.URL+"/api/v1/groups/g2/delay?timeoutMs=0", "{}", cookie), 400, "VALIDATION_FAILED")
 	// 组内测速：两个节点成员都有结果，写回节点表
 	resp = post(t, srv.URL+"/api/v1/groups/g2/delay", `{}`, cookie)
 	var results []struct {

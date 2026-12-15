@@ -1,5 +1,6 @@
 "use client";
 
+import { z } from "zod";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -108,10 +109,30 @@ export function SetupWizard() {
       </main>
     );
   }
+  if (!status.data.initialized && status.data.hasPassword && !status.data.setupAuthorized) {
+    return <ResumeSetup />;
+  }
   return status.data.panelOnly ? (
     <PanelSetup initialized={status.data.initialized} database={status.data.database} />
   ) : (
-    <GatewaySetup adminExists={status.data.initialized} database={status.data.database} />
+    <GatewaySetup initialized={status.data.initialized} authorized={status.data.setupAuthorized} database={status.data.database} />
+  );
+}
+
+function ResumeSetup() {
+  const resume = useMutation({ mutationFn: (password: string) => setupApi.admin(password), onSuccess: () => window.location.reload() });
+  return (
+    <main className="mx-auto max-w-lg px-6 py-16">
+      <StepHeader icon={KeyRound} title="继续初始化" description="凭证已过期或服务已重启。请验证已设置的管理员密码，继续配置网关。" />
+      <form className="space-y-4" onSubmit={(event) => {
+        event.preventDefault();
+        resume.mutate(String(new FormData(event.currentTarget).get("password")));
+      }}>
+        <Input name="password" type="password" required autoComplete="current-password" aria-label="管理员密码" placeholder="管理员密码" />
+        {resume.error && <p role="alert" className="text-sm text-destructive">{resume.error.message}</p>}
+        <Button disabled={resume.isPending} type="submit" className="w-full">验证并继续</Button>
+      </form>
+    </main>
   );
 }
 
@@ -179,8 +200,8 @@ function PanelSetup({ initialized, database }: { initialized: boolean; database:
   const [db, setDb] = useState<DatabaseChoice>({ driver: "sqlite", dsn: "" });
   const dbError = dbChoiceError(database, db);
   const complete = useMutation({
-    mutationFn: (password: string) => setupApi.completePanel(password, dbChoicePayload(database, db)),
-    onSuccess: () => window.location.assign("/"),
+    mutationFn: (password: string) => setupApi.admin(password, dbChoicePayload(database, db)),
+    onSuccess: (res) => res.initialized ? window.location.replace("/") : window.location.reload(),
   });
   return (
     <main className="mx-auto max-w-lg px-6 py-16">
@@ -207,50 +228,93 @@ function PanelSetup({ initialized, database }: { initialized: boolean; database:
   );
 }
 
-// 完整向导：「密码」步骤就创建管理员并登录，后面的步骤都调用登录后的普通接口；
-// 最后一步由 runSetup 依次导入节点、建策略组和分流规则、配置 DNS、应用配置、容器加入（见 lib/setup-plan.ts）。
-function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean; database?: DbStatus }) {
+// 只保留当前标签页的非敏感进度。订阅和分享链接在导入前刷新时须重新输入。
+const progressKey = "dockferry.setup.progress";
+const draftSchema = z.object({
+  step: z.number().int().min(0).max(STEPS.length - 1),
+  network: setupNetworkSchema,
+  networkCreated: z.boolean(),
+  needsSource: z.boolean(),
+  dns: z.object({ preset: z.enum(["domestic_first", "foreign_first"]), adblock: z.boolean(), fakeip: z.boolean() }),
+  picked: z.array(z.string()),
+  imported: z.number().nonnegative().optional(),
+  /** 上次创建成功、但刷新失败的订阅 ID（非敏感，只记 ID 不记订阅地址） */
+  createdSubscriptionId: z.string().optional(),
+});
+
+function readProgress() {
+  try { return draftSchema.parse(JSON.parse(sessionStorage.getItem(progressKey) ?? "null")); }
+  catch { return null; }
+}
+
+function GatewaySetup({ initialized, authorized, database }: { initialized: boolean; authorized: boolean; database: DbStatus }) {
   const router = useRouter();
-  const rerun = useSearchParams().get("rerun") === "1";
-  const [step, setStep] = useState(0);
-  const [adminReady, setAdminReady] = useState(adminExists);
+  const rerun = useSearchParams().get("rerun") === "1" && initialized;
+  const [saved] = useState(() => authorized ? readProgress() : null);
+  const [step, setStep] = useState(authorized ? (saved?.needsSource ? 4 : saved?.step ?? 2) : 0);
+  const [adminReady, setAdminReady] = useState(initialized || authorized);
+  const [imported, setImported] = useState(saved?.imported);
+  const [createdSubscriptionId, setCreatedSubscriptionId] = useState(saved?.createdSubscriptionId);
   const [db, setDb] = useState<DatabaseChoice>({ driver: "sqlite", dsn: "" });
   const dbError = dbChoiceError(database, db);
-  const [network, setNetwork] = useState<SetupNetwork>(DEFAULT_NETWORK);
-  const [networkCreated, setNetworkCreated] = useState(false);
+  const [network, setNetwork] = useState<SetupNetwork>(saved?.network ?? DEFAULT_NETWORK);
+  const [networkCreated, setNetworkCreated] = useState(saved?.networkCreated ?? false);
   const [sourceTab, setSourceTab] = useState<"sub" | "links">("sub");
   const [sub, setSub] = useState({ name: "", url: "" });
   const [links, setLinks] = useState("");
   // FakeIP 默认关：和透明代理的组合在实机上还没验收，需要时在 DNS 页打开。
-  const [dns, setDns] = useState<{ preset: DnsPreset; adblock: boolean; fakeip: boolean }>({ preset: "domestic_first", adblock: true, fakeip: false });
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [dns, setDns] = useState<{ preset: DnsPreset; adblock: boolean; fakeip: boolean }>(saved?.dns ?? { preset: "domestic_first", adblock: true, fakeip: false });
+  const [picked, setPicked] = useState<Set<string>>(new Set(saved?.picked));
   const [progress, setProgress] = useState<StepReport[]>([]);
   const [result, setResult] = useState<SetupOutcome | null>(null);
 
+  const needsSource = imported === undefined && !!(sourceTab === "sub" ? sub.url.trim() : links.trim());
+  useEffect(() => {
+    if (initialized || !adminReady) return;
+    try {
+      if (result?.ok) sessionStorage.removeItem(progressKey);
+      else sessionStorage.setItem(progressKey, JSON.stringify({ step, network, networkCreated, dns, picked: [...picked], needsSource, imported, createdSubscriptionId }));
+    } catch { /* 禁用存储时仍可在当前页面继续。 */ }
+  }, [initialized, adminReady, step, network, networkCreated, dns, picked, needsSource, result, imported, createdSubscriptionId]);
+
   const pwForm = useForm<SetupPassword>({ resolver: zodResolver(setupPasswordSchema), defaultValues: { password: "", confirm: "" } });
-  const netForm = useForm<SetupNetwork>({ resolver: zodResolver(setupNetworkSchema), defaultValues: DEFAULT_NETWORK });
+  const netForm = useForm<SetupNetwork>({ resolver: zodResolver(setupNetworkSchema), defaultValues: network });
 
   const checks = useMutation({ mutationFn: setupApi.check, onError: (e) => toast.error(e.message) });
   const createNet = useMutation({
     mutationFn: setupApi.createNetwork,
+    // 只有服务端返回成功才保存参数并置 networkCreated=true；失败时保留旧确认标记为「未确认」。
     onSuccess: (n) => {
+      if (n.status === "missing" || n.drift.length) {
+        setNetworkCreated(false);
+        toast.error(n.drift.join("、") || "网络未创建，请重试");
+        return;
+      }
+      setNetwork({ name: n.name, subnet: n.subnet, gateway: n.gateway });
+      netForm.reset({ name: n.name, subnet: n.subnet, gateway: n.gateway });
       setNetworkCreated(true);
       toast.success(`已创建 ${n.name}`);
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => {
+      setNetworkCreated(false);
+      toast.error(e.message);
+    },
   });
   const containers = useQuery({ queryKey: ["setup", "containers"], queryFn: containersApi.list, enabled: step >= 6 });
   const createAdmin = useMutation({
-    mutationFn: (password: string) => setupApi.completePanel(password, dbChoicePayload(database, db)),
-    onSuccess: () => {
+    mutationFn: (password: string) => setupApi.admin(password, dbChoicePayload(database, db)),
+    onSuccess: (res) => {
+      if (res.initialized) return window.location.reload();
+      pwForm.reset();
+      setDb({ driver: "sqlite", dsn: "" });
       setAdminReady(true);
       setStep((s) => s + 1);
     },
     onError: (e) => toast.error("创建管理员失败", { description: e.message }),
   });
   const complete = useMutation({
-    mutationFn: () =>
-      runSetup(
+    mutationFn: async () => {
+      const outcome = await runSetup(
         {
           subscription: sourceTab === "sub" && sub.url.trim() ? { name: sub.name.trim() || "我的订阅", url: sub.url.trim() } : null,
           nodeLinks: sourceTab === "links" && links.trim() ? links : null,
@@ -258,7 +322,20 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
           containers: [...picked],
         },
         setProgress,
-      ),
+        { initialized, imported, onImport: setImported, createdSubscriptionId, onSubscriptionCreated: setCreatedSubscriptionId },
+      );
+      if (outcome.ok && !initialized) {
+        try {
+          if (!outcome.snapshotId) throw new Error("尚未获得配置修订，请重新应用");
+          const res = await setupApi.complete(outcome.snapshotId);
+          if (!res.initialized) throw new Error("网关尚未完成初始化");
+        } catch (error) {
+          outcome.ok = false;
+          outcome.steps.push({ key: "complete", label: "完成初始化", status: "error", detail: (error as Error).message });
+        }
+      }
+      return outcome;
+    },
     onSuccess: setResult,
     onError: (e) => toast.error("初始化失败", { description: e.message }),
   });
@@ -282,7 +359,7 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
         <StepHeader
           icon={result.ok ? PartyPopper : AlertTriangle}
           title={result.ok ? "初始化完成" : "初始化没有全部完成"}
-          description={result.ok ? "DockFerry 已经开始工作" : "已完成的步骤会保留；按提示处理失败项后，可以在面板里继续配置或重新运行向导。"}
+          description={result.ok ? "DockFerry 已经开始工作" : "已完成的步骤会保留。请检查失败项，返回向导重试。"}
         />
         <StepList steps={result.steps} />
         <div className="mx-auto mb-8 grid max-w-sm grid-cols-2 gap-4 text-center">
@@ -299,11 +376,12 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
           <Button
             size="lg"
             onClick={() => {
+              if (!result.ok) { setResult(null); setProgress([]); return; }
               router.replace("/");
               router.refresh();
             }}
           >
-            进入仪表盘 <ArrowRight />
+            {result.ok ? "进入仪表盘" : "返回向导"} <ArrowRight />
           </Button>
         </div>
       </Shell>
@@ -326,7 +404,7 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
       {key === "password" &&
         (adminReady ? (
           <>
-            <StepHeader icon={KeyRound} title="管理员已创建" description={rerun ? "修改密码请到「设置 → 安全」。" : "已登录，继续下一步配置网关。"} />
+            <StepHeader icon={KeyRound} title="管理员已创建" description={rerun ? "修改密码请到「设置 → 安全」。" : "当前仅可配置网关，完成后自动登录。"} />
             <Footer onPrev={prev} onNext={next} />
           </>
         ) : (
@@ -378,21 +456,23 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
       {key === "network" && (
         <form
           onSubmit={netForm.handleSubmit((v) => {
-            setNetwork(v);
+            // 任何一次提交（含改参数后重提）都先清除确认标记：只有服务端返回成功才重新置位。
+            // 否则改子网/网关后提交失败，仍可凭旧标记进入下一步，刷新也会恢复未生效的参数。
+            setNetworkCreated(false);
             createNet.mutate(v);
           })}
         >
           <StepHeader icon={Network} title="创建代理网络" description="容器加入这个网络后，流量会经过 DockFerry。" />
           <div className="mx-auto max-w-md space-y-5">
             <Field label="网络名" error={netForm.formState.errors.name?.message}>
-              <Input className="font-mono" {...netForm.register("name")} onChange={(e) => (netForm.setValue("name", e.target.value), setNetworkCreated(false))} />
+              <Input disabled={createNet.isPending} className="font-mono" {...netForm.register("name")} onChange={(e) => (netForm.setValue("name", e.target.value), setNetworkCreated(false))} />
             </Field>
             <div className="grid grid-cols-2 gap-4">
               <Field label="子网" error={netForm.formState.errors.subnet?.message}>
-                <Input className="font-mono" {...netForm.register("subnet")} />
+                <Input disabled={createNet.isPending} className="font-mono" {...netForm.register("subnet")} onChange={(e) => (netForm.setValue("subnet", e.target.value), setNetworkCreated(false))} />
               </Field>
               <Field label="网关 IP" error={netForm.formState.errors.gateway?.message}>
-                <Input className="font-mono" {...netForm.register("gateway")} />
+                <Input disabled={createNet.isPending} className="font-mono" {...netForm.register("gateway")} onChange={(e) => (netForm.setValue("gateway", e.target.value), setNetworkCreated(false))} />
               </Field>
             </div>
             <Button type="submit" variant={networkCreated ? "outline" : "default"} className="w-full" disabled={createNet.isPending}>
@@ -407,7 +487,9 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
       {key === "source" && (
         <>
           <StepHeader icon={Rss} title="添加订阅或节点" description="也可以跳过，稍后在「节点」页添加。" />
-          <Tabs value={sourceTab} onValueChange={(v) => setSourceTab(v as "sub" | "links")} className="mx-auto max-w-md">
+          {imported === undefined && saved?.needsSource && !needsSource && <p className="mb-4 text-center text-sm text-warning">为保护凭据，刷新后请重新填写订阅或分享链接。</p>}
+          {imported !== undefined && <p className="mb-4 text-center text-sm">已导入 {imported} 个节点，重试时将保留。</p>}
+          {imported === undefined && <Tabs value={sourceTab} onValueChange={(v) => setSourceTab(v as "sub" | "links")} className="mx-auto max-w-md">
             <TabsList className="mb-5 w-full">
               <TabsTrigger value="sub">订阅地址</TabsTrigger>
               <TabsTrigger value="links">分享链接</TabsTrigger>
@@ -423,12 +505,12 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
             <TabsContent value="links">
               <Textarea rows={6} value={links} onChange={(e) => setLinks(e.target.value)} className="font-mono text-xs" placeholder={"vless://...\ntrojan://...\nhysteria2://..."} />
             </TabsContent>
-          </Tabs>
+          </Tabs>}
           <Footer
             onPrev={prev}
-            onSkip={() => (setSub({ name: "", url: "" }), setLinks(""), next())}
+            onSkip={imported !== undefined ? undefined : () => (setSub({ name: "", url: "" }), setLinks(""), next())}
             onNext={next}
-            nextDisabled={sourceTab === "sub" ? !sub.url.trim() : !links.trim()}
+            nextDisabled={imported === undefined && (sourceTab === "sub" ? !sub.url.trim() : !links.trim())}
           />
         </>
       )}
@@ -439,8 +521,8 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
           <div className="mx-auto grid max-w-lg gap-4 sm:grid-cols-2">
             {(
               [
-                { v: "domestic_first", title: "国内优先", desc: "默认阿里 DoH，国外域名走 Cloudflare" },
-                { v: "foreign_first", title: "国外优先", desc: "默认 Cloudflare DoH，国内域名走阿里" },
+                { v: "domestic_first", title: "国内优先", desc: "默认阿里 DoH，国外域名直连 Cloudflare DoH" },
+                { v: "foreign_first", title: "国外优先", desc: "默认直连 Cloudflare DoH，国内域名走阿里" },
               ] as const
             ).map((o) => (
               <button
@@ -507,7 +589,7 @@ function GatewaySetup({ adminExists = false, database }: { adminExists?: boolean
           <dl className="divide-y rounded-xl border">
             {[
               ["代理网络", <Mono key="n">{`${network.name} · ${network.subnet}`}</Mono>],
-              ["订阅 / 节点", sourceTab === "sub" && sub.url ? sub.name || "我的订阅" : sourceTab === "links" && links.trim() ? `${links.trim().split(/\s+/).length} 条分享链接` : "跳过"],
+              ["订阅 / 节点", imported !== undefined ? `已导入 ${imported} 个节点` : sourceTab === "sub" && sub.url ? sub.name || "我的订阅" : sourceTab === "links" && links.trim() ? `${links.trim().split(/\s+/).length} 条分享链接` : "跳过"],
               ["DNS", `${dns.preset === "domestic_first" ? "国内优先" : "国外优先"} · 广告过滤${dns.adblock ? "开" : "关"} · FakeIP ${dns.fakeip ? "开" : "关"}`],
               ["走代理的容器", picked.size ? `${picked.size} 个` : "跳过"],
             ].map(([k, v]) => (

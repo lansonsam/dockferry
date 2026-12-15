@@ -138,7 +138,7 @@ function DnsAdvanced() {
 
 const EMPTY: DnsRuleInput = { matchType: "domain_suffix", values: [], server: "Cloudflare DoH", disableCache: false, enabled: true };
 
-export function DnsRulesPage() {
+export function DnsRulesPage({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const rules = useQuery({ queryKey: qk.dns.rules(), queryFn: dnsRulesApi.list });
   const { data: servers } = useDnsServers();
@@ -164,7 +164,14 @@ export function DnsRulesPage() {
 
   return (
     <>
-      <PageHeader title="分流规则" description="决定每个域名交给哪个上游解析" actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则</Button>} />
+      {!embedded ? (
+        <PageHeader title="分流规则" description="决定每个域名交给哪个上游解析" actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则</Button>} />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">决定每个域名交给哪个上游解析，含 FakeIP 与防污染设置</p>
+          <Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则</Button>
+        </div>
+      )}
       <div className="grid gap-4 xl:grid-cols-[1fr_440px]">
         <div>
           <QueryState query={rules} empty={<EmptyState icon={Filter} title="还没有 DNS 分流规则" description="所有查询都会发往默认上游" />}>

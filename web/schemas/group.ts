@@ -22,6 +22,7 @@ export const groupInputSchema = z.object({
   members: z.array(z.string()),
   /** 按正则自动匹配节点名（为空则不启用） */
   filter: z.string(),
+  excludeFilter: z.string().optional(),
   testUrl: z.string(),
   intervalSec: z.number().int().min(10).max(86400),
   toleranceMs: z.number().int().min(0).max(2000),
@@ -35,3 +36,5 @@ export const groupSchema = groupInputSchema.extend({
 });
 export type Group = z.infer<typeof groupSchema>;
 export const groupListSchema = z.array(groupSchema);
+
+export { AUTO_EXCLUDE, matchedNodes } from "@/lib/group-candidates";

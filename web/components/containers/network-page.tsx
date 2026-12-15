@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
@@ -23,8 +23,12 @@ import { useActionMutation } from "@/hooks/use-api";
 import { useContainers } from "@/hooks/queries";
 import { networkApi } from "@/lib/api/containers";
 import { qk } from "@/lib/query-keys";
-import { autoJoinSchema, networkInputSchema, type AutoJoin, type NetworkInput } from "@/schemas/container";
+import { autoJoinSchema, networkInputSchema, type AutoJoin, type Container, type NetworkInput } from "@/schemas/container";
 import { formatClock } from "@/lib/utils";
+import { ContainerDrawer } from "./container-drawer";
+import { useContainerProxy } from "./container-proxy-toggle";
+import { DnsInjectDialog } from "./dns-inject-dialog";
+import { TopologyCanvas } from "./topology-canvas";
 
 const STATUS = {
   ok: { label: "正常", badge: "running" as const },
@@ -85,8 +89,12 @@ function AutoJoinForm() {
   );
 }
 
-export function NetworkPage() {
+export function NetworkPage({ embedded }: { embedded?: boolean } = {}) {
   const net = useQuery({ queryKey: qk.network.get(), queryFn: networkApi.get });
+  const containers = useContainers();
+  const { mutation, restart } = useContainerProxy();
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [dnsTarget, setDnsTarget] = useState<Container | null>(null);
   const form = useForm<NetworkInput>({ resolver: zodResolver(networkInputSchema) });
   useEffect(() => {
     if (net.data) {
@@ -100,31 +108,59 @@ export function NetworkPage() {
 
   if (net.error) return <ErrorState error={net.error} onRetry={() => void net.refetch()} />;
   const n = net.data;
+  const actions = (
+    <>
+      <Button variant="outline" size="sm" onClick={() => void net.refetch()} disabled={net.isFetching}>
+        <RefreshCw className={net.isFetching ? "animate-spin" : undefined} /> 重新检查
+      </Button>
+      <ConfirmDialog
+        trigger={<Button size="sm" disabled={repair.isPending}>{repair.isPending ? <Loader2 className="animate-spin" /> : <Wrench />} {n?.status === "missing" ? "一键创建" : "一键修复"}</Button>}
+        title="重建 dockferry-net 与 nftables 规则？"
+        description="会短暂断开 dockferry-net 中的容器（约 1–2 秒），完成后自动重新连接。"
+        confirmLabel="执行"
+        destructive={false}
+        onConfirm={() => repair.mutateAsync(undefined)}
+      />
+    </>
+  );
+
   return (
     <>
-      <PageHeader
-        title="代理网络"
-        description="加入此网络的容器，流量经 TPROXY 进入 sing-box"
-        actions={
-          <>
-            <Button variant="outline" size="sm" onClick={() => void net.refetch()} disabled={net.isFetching}>
-              <RefreshCw className={net.isFetching ? "animate-spin" : undefined} /> 重新检查
-            </Button>
-            <ConfirmDialog
-              trigger={<Button size="sm" disabled={repair.isPending}>{repair.isPending ? <Loader2 className="animate-spin" /> : <Wrench />} {n?.status === "missing" ? "一键创建" : "一键修复"}</Button>}
-              title="重建 dockferry-net 与 nftables 规则？"
-              description="会短暂断开 dockferry-net 中的容器（约 1–2 秒），完成后自动重新连接。"
-              confirmLabel="执行"
-              destructive={false}
-              onConfirm={() => repair.mutateAsync(undefined)}
-            />
-          </>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          title="代理网络"
+          description="加入此网络的容器，流量经 TPROXY 进入 sing-box"
+          actions={actions}
+        />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">管理 dockferry-net 子网参数、nftables 透明代理规则与自动加入策略</p>
+          <div className="flex items-center gap-2">{actions}</div>
+        </div>
+      )}
       {!n ? (
         <Skeleton className="h-40" />
       ) : (
-        <div className="grid gap-5 xl:grid-cols-2">
+        <div className="space-y-5">
+          {/* 独立访问时顶部嵌入紧凑画布；嵌入容器拓扑 Tab 时不重复渲染 */}
+          {!embedded && containers.data && (
+            <div className="hidden md:block">
+              <TopologyCanvas
+                compact
+                containers={containers.data}
+                network={n}
+                repairing={repair.isPending}
+                onRepairNetwork={() => repair.mutate(undefined)}
+                onToggleProxy={(c, enabled) => mutation.mutate({ c, enabled, outbound: c.outbound })}
+                onChangeOutbound={(c, outbound) => mutation.mutate({ c, enabled: true, outbound })}
+                onInjectDns={(c) => setDnsTarget(c)}
+                onRestart={(c) => restart.mutate(c)}
+                onOpenDetail={(c) => setOpenId(c.id)}
+              />
+            </div>
+          )}
+
+          <div className="grid gap-5 xl:grid-cols-2">
           <div className="space-y-4">
             {n.status !== "ok" && (
               <Alert variant="destructive">
@@ -196,7 +232,20 @@ export function NetworkPage() {
             </Section>
           </div>
         </div>
+        </div>
       )}
+      <ContainerDrawer id={openId} onOpenChange={(v) => !v && setOpenId(null)} onIdChange={(nextId) => setOpenId(nextId)} />
+      <DnsInjectDialog
+        container={dnsTarget}
+        gateway={n?.gateway}
+        networkName={n?.name}
+        open={!!dnsTarget}
+        onOpenChange={(v) => !v && setDnsTarget(null)}
+        onJoinProxy={(c) => mutation.mutate({ c, enabled: true, outbound: c.outbound })}
+        onSuccess={(newId) => {
+          if (openId && dnsTarget && openId === dnsTarget.id) setOpenId(newId);
+        }}
+      />
     </>
   );
 }

@@ -1,6 +1,7 @@
 package groups
 
 import (
+	"dockferry.local/core/internal/store"
 	"encoding/json"
 	"testing"
 )
@@ -78,7 +79,7 @@ func TestDecodeGroupValidation(t *testing.T) {
 
 func TestMergePatchGroup(t *testing.T) {
 	// 只改 filter：其余沿用
-	merged, err := mergePatch([]byte(validGroup), map[string]json.RawMessage{"filter": json.RawMessage(`"HK"`)} )
+	merged, err := mergePatch([]byte(validGroup), map[string]json.RawMessage{"filter": json.RawMessage(`"HK"`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,5 +98,12 @@ func TestMergePatchGroup(t *testing.T) {
 	}
 	if _, err := decodeGroupInput(merged); err == nil {
 		t.Fatal("reserved tag via patch must fail validation")
+	}
+}
+
+func TestDisabledExplicitMemberSkipped(t *testing.T) {
+	got := effectiveMembers(store.Group{Members: []string{"停用", "可用", "子组"}, Filter: ".*"}, []store.Node{{Name: "可用", Enabled: true}, {Name: "停用"}})
+	if len(got) != 2 || got[0] != "可用" || got[1] != "子组" {
+		t.Fatal(got)
 	}
 }

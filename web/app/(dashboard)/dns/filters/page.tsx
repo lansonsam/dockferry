@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { DnsFiltersPage } from "@/components/dns/filters-page";
-
-export const metadata: Metadata = { title: "广告过滤" };
+import { redirect } from "next/navigation";
 
 export default function DnsFiltersRoute() {
-  return (
-    <DnsFiltersPage />
-  );
+  redirect("/dns/records?tab=filters");
 }

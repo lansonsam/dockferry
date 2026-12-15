@@ -28,7 +28,7 @@ const FIELDS: FormFieldSpec<RulesetInput>[] = [
 ];
 const EMPTY: RulesetInput = { tag: "", url: "", format: "binary", updateIntervalHours: 24, detour: "节点选择" };
 
-export function RulesetsPage() {
+export function RulesetsPage({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const rulesets = useRulesets();
   const [editing, setEditing] = useState<Ruleset | null>(null);
@@ -62,11 +62,18 @@ export function RulesetsPage() {
 
   return (
     <>
-      <PageHeader
-        title="规则集"
-        description="远程规则集，供路由与 DNS 规则引用。手动刷新下载并校验缓存，二进制格式经 sing-box 校验。"
-        actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则集</Button>}
-      />
+      {!embedded ? (
+        <PageHeader
+          title="规则集"
+          description="远程规则集，供路由与 DNS 规则引用。手动刷新下载并校验缓存，二进制格式经 sing-box 校验。"
+          actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则集</Button>}
+        />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">远程规则集，供路由与 DNS 规则引用；二进制格式经 sing-box 校验。</p>
+          <Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则集</Button>
+        </div>
+      )}
       <QueryState query={rulesets} empty={<EmptyState icon={ListOrdered} title="还没有规则集" description="从下方内置规则集一键添加" />}>
         {(list) => (
           <div className="overflow-x-auto rounded-xl border bg-card">

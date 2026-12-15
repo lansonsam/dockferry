@@ -161,13 +161,39 @@ function newLogLine(): LogLine {
       `outbound/hysteria2[日本 03 · Hy2]: handshake: timeout: no recent network activity`,
     ],
   };
-  const core = rnd() < 0.12;
+  const roll = rnd();
+  if (roll < 0.14) {
+    const accessSamples: { level: LogLine["level"]; msg: string }[] = [
+      { level: "info", msg: "POST /api/v1/config/apply 200 184.2ms · 192.168.50.10 [config]" },
+      { level: "info", msg: "POST /api/v1/nodes/delay 200 612.0ms · 192.168.50.10 [nodes]" },
+      { level: "info", msg: "GET /ws/logs 101 1.4ms · 192.168.50.10 [logs]" },
+      { level: "debug", msg: "GET /api/v1/overview 200 2.8ms · 192.168.50.10 [overview]" },
+      { level: "debug", msg: "GET /api/v1/containers 200 11.3ms · 192.168.50.10 [containers]" },
+      { level: "warn", msg: "POST /api/v1/containers/c1/dns/inject 409 4.2ms · 192.168.50.10 [containers]" },
+    ];
+    const s = pick(accessSamples);
+    return { id: uid("l-"), time: Date.now(), level: s.level, source: "access", message: s.msg };
+  }
+  if (roll < 0.22) {
+    const gwMsgs = [
+      "docker: container event start name=jellyfin",
+      "watcher: dockferry-net members=8 nftables=ok",
+      "gateway: synced tproxy rules (port=7894 dns=1053)",
+    ];
+    return { id: uid("l-"), time: Date.now(), level: "info", source: "gateway", message: pick(gwMsgs) };
+  }
+  if (roll < 0.28) {
+    const dnsMsgs = [
+      "DNS 前端已监听 0.0.0.0:1053，转发到 sing-box 127.0.0.1:1054",
+      "过滤器 Anti-AD 已加载 48210 条规则",
+    ];
+    return { id: uid("l-"), time: Date.now(), level: "info", source: "dns", message: pick(dnsMsgs) };
+  }
+  const core = roll < 0.36;
   const coreMsgs = [
-    "docker: container event start name=jellyfin",
-    "watcher: dockferry-net members=8 nftables=ok",
     "traffic: flushed hourly aggregates (rows=21)",
     "subscription: next refresh 机场 A · 主力 in 10h28m",
-    "api: GET /api/v1/overview 200 3ms",
+    "面板服务已启动；容器分流已启用",
   ];
   return {
     id: uid("l-"),
@@ -192,7 +218,7 @@ function start() {
   if (conns.length === 0) for (let i = 0; i < 130; i++) conns.push(newConnection());
   timer = setInterval(() => {
     const t = tickConnections();
-    emit("traffic", t);
+    emit("traffic", { t: Date.now(), ...t });
     emit("connections", { connections: conns.map((c) => ({ ...c })), uploadTotal, downloadTotal });
   }, 1000);
   fastTimer = setInterval(() => {

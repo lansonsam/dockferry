@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"dockferry.local/core/internal/eventbus"
 	"dockferry.local/core/internal/platform/dnsfront"
 	"dockferry.local/core/internal/store"
@@ -291,6 +293,68 @@ func (a *App) reloadDNS(ctx context.Context, applied, filters bool) {
 			a.logs.Info("dns", "DNS 前端加载过滤列表失败："+err.Error())
 		}
 	}
+}
+
+// dnsReady 报告网关 DNS 服务是否真实就绪：有有效监听端口、监听已启动且 DNS 前端在运行。
+// 容器 DNS 注入重建前必须通过，否则注入后容器无法解析域名。
+func (a *App) dnsReady() (bool, string) {
+	if a.dns == nil {
+		return false, "DNS 前端未创建"
+	}
+	if err := a.dns.ListenErr(); err != nil {
+		return false, err.Error()
+	}
+	addr := a.dns.Addr()
+	if addr == "" {
+		return false, "DNS 前端未监听"
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, "DNS 前端监听地址无效"
+	}
+	if n, convErr := strconv.Atoi(port); convErr != nil || n <= 0 {
+		return false, "DNS 前端监听端口无效"
+	}
+	return true, ""
+}
+
+// dnsProbe 验证 DNS 前端真能处理查询：向监听地址发一条 DNS 查询并收到应答。
+// 用于在注入 DNS 前确认网关 DNS 路径可用；失败时容器 DNS 注入会被拒绝 / 回滚。
+func (a *App) dnsProbe(ctx context.Context, gateway string, expectedPort int) error {
+	if a.dns == nil {
+		return errors.New("DNS 前端未创建")
+	}
+	addr := a.dns.Addr()
+	if addr == "" {
+		return errors.New("DNS 前端未监听")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return errors.New("DNS 前端监听地址无效")
+	}
+	if port != strconv.Itoa(expectedPort) || host != "" && host != "0.0.0.0" && host != "::" && host != gateway {
+		return errors.New("DNS 监听地址或端口与网关不符")
+	}
+	target := net.JoinHostPort(gateway, port)
+	return probeDNSAnswer(ctx, target)
+}
+
+func probeDNSAnswer(ctx context.Context, target string) error {
+	c := &dns.Client{Net: "udp", Timeout: 2 * time.Second}
+	m := new(dns.Msg)
+	m.SetQuestion("example.org.", dns.TypeA)
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	answer, _, err := c.ExchangeContext(pctx, m, target)
+	if err != nil || answer == nil || answer.Rcode != dns.RcodeSuccess || answer.Truncated || len(answer.Question) != 1 || answer.Question[0] != m.Question[0] {
+		return errors.New("DNS 未返回成功应答")
+	}
+	for _, rr := range answer.Answer {
+		if a, ok := rr.(*dns.A); ok && a.Hdr.Name == m.Question[0].Name && a.A.IsGlobalUnicast() {
+			return nil
+		}
+	}
+	return errors.New("DNS 无有效地址")
 }
 
 // DNSStatus 返回 DNS 前端的监听地址和状态，用于启动日志。

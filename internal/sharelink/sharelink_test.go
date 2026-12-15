@@ -315,3 +315,33 @@ func TestParseAnyTLS(t *testing.T) {
 		t.Fatalf("roundtrip = %v, %v", again, err)
 	}
 }
+
+func TestGuessRegion(t *testing.T) {
+	cases := map[string]string{
+		"🇭🇰 香港 IEPL 01":    "HK",
+		"🇫🇷 Paris 02":      "FR",
+		"🇳🇱 阿姆斯特丹":         "NL",
+		"土耳其低倍率":           "TR",
+		"Canada Toronto":    "CA",
+		"🇦🇷 阿根廷家宽":         "AR",
+		"普通节点无地区":          "",
+		"test-debug-server": "",
+	}
+	for name, want := range cases {
+		if got := guessRegion(name); got != want {
+			t.Errorf("guessRegion(%q) = %q, want %q", name, got, want)
+		}
+	}
+	// 长词优先：印度尼西亚 / 印尼 必须先于「印度」匹配，不能误归 IN。
+	for name, want := range map[string]string{
+		"印度尼西亚 节点": "ID",
+		"印尼 雅加达":   "ID",
+		"印度 孟买":    "IN",
+		"Indonesia 01": "ID",
+		"India 01":     "IN",
+	} {
+		if got := guessRegion(name); got != want {
+			t.Errorf("guessRegion(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

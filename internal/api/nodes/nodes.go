@@ -223,8 +223,13 @@ func (m *Module) delay(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item{id: id, node: n})
 	}
 	testURL, timeoutMs := delaySettings(r.Context(), m.store)
+	testURL, timeoutMs, ok = httpx.ProbeOptions(w, r, testURL, timeoutMs)
+	if !ok {
+		return
+	}
 
 	type result struct {
+		Skipped bool   `json:"skipped"`
 		ID      string `json:"id"`
 		Latency *int64 `json:"latency"`
 	}
@@ -242,20 +247,24 @@ func (m *Module) delay(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(i int, it item) {
 			defer wg.Done()
+			// 停用的节点不在内核出站里，无法探测：明确标记跳过并保留原延迟，
+			// 不计入失败统计（不覆写为 -1 超时），结果同样返回 null。
+			if !it.node.Enabled {
+				results[i].Skipped = true
+				results[i].ID = it.id
+				return
+			}
 			ms := int64(-1)
-			// 停用的节点不在内核出站里；内核查询出错也如实按超时记，
-			// 单个节点的失败不该让整个批量请求失败。
-			if it.node.Enabled {
-				select {
-				case sem <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
-				v, err := m.kernel.Delay(ctx, it.node.Name, testURL, timeoutMs)
-				<-sem
-				if err == nil {
-					ms = v
-				}
+			// 内核查询出错也如实按超时记，单个节点的失败不该让整个批量请求失败。
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			v, err := m.kernel.Delay(ctx, it.node.Name, testURL, timeoutMs)
+			<-sem
+			if err == nil {
+				ms = v
 			}
 			if ctx.Err() != nil {
 				return

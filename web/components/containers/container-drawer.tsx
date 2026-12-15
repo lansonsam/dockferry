@@ -1,7 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, LogOut, RotateCw } from "lucide-react";
+import { Globe, Loader2, LogOut, RotateCw } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,10 +13,11 @@ import { TrafficChart } from "@/components/common/traffic-chart";
 import { ByteText, Mono, SpeedText } from "@/components/common/format";
 import { OutboundTag } from "@/components/common/outbound-select";
 import { DnsEmpty } from "@/components/dns/dns-empty";
-import { containersApi } from "@/lib/api/containers";
+import { containersApi, networkApi } from "@/lib/api/containers";
 import { qk } from "@/lib/query-keys";
 import { formatClock, formatDateTime, formatBytes } from "@/lib/utils";
 import { useContainerProxy } from "./container-proxy-toggle";
+import { DnsInjectDialog } from "./dns-inject-dialog";
 
 const DNS_STATUS: Record<string, string> = { ok: "正常", cached: "缓存", blocked: "拦截", fakeip: "FakeIP", error: "错误" };
 
@@ -29,13 +31,23 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
 }
 
 /** 容器详情抽屉 */
-export function ContainerDrawer({ id, onOpenChange }: { id: string | null; onOpenChange: (open: boolean) => void }) {
+export function ContainerDrawer({
+  id,
+  onOpenChange,
+  onIdChange,
+}: {
+  id: string | null;
+  onOpenChange: (open: boolean) => void;
+  onIdChange?: (newId: string) => void;
+}) {
   const { data: c, isPending } = useQuery({
     queryKey: qk.containers.detail(id ?? ""),
     queryFn: () => containersApi.get(id!),
     enabled: !!id,
     refetchInterval: 3000,
   });
+  const { data: net } = useQuery({ queryKey: qk.network.get(), queryFn: networkApi.get, enabled: !!id });
+  const [injectOpen, setInjectOpen] = useState(false);
   const { mutation, restart } = useContainerProxy();
   const total = c?.traffic24h.reduce((s, p) => s + p.up + p.down, 0) ?? 0;
 
@@ -122,11 +134,19 @@ export function ContainerDrawer({ id, onOpenChange }: { id: string | null; onOpe
                 ))}
               </TabsContent>
               <TabsContent value="dns" className="mt-2 space-y-2">
-                <Row k="Docker DNS">
-                  {c.configuredDns === undefined ? "未知（后端未提供）" : c.configuredDns.length
-                    ? <Mono>{c.configuredDns.join("、")}</Mono>
-                    : "沿用 Docker 默认设置"}
-                </Row>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Row k="Docker DNS">
+                      {c.configuredDns === undefined ? "未知（后端未提供）" : c.configuredDns.length
+                        ? <Mono>{c.configuredDns.join("、")}</Mono>
+                        : "沿用 Docker 默认设置"}
+                    </Row>
+                  </div>
+                  <Button size="xs" variant="outline" onClick={() => setInjectOpen(true)}>
+                    <Globe className="size-3.5 text-sky-500" />
+                    {c.composeProject ? "DNS 注入指引" : "注入 DNS"}
+                  </Button>
+                </div>
                 {c.recentDns.length === 0 ? (
                   <DnsEmpty container={c} />
                 ) : (
@@ -152,6 +172,15 @@ export function ContainerDrawer({ id, onOpenChange }: { id: string | null; onOpe
           </div>
         )}
       </SheetContent>
+      <DnsInjectDialog
+        container={c ?? null}
+        gateway={net?.gateway}
+        networkName={net?.name}
+        open={injectOpen}
+        onOpenChange={setInjectOpen}
+        onJoinProxy={(target) => mutation.mutate({ c: target, enabled: true, outbound: target.outbound })}
+        onSuccess={(newId) => onIdChange?.(newId)}
+      />
     </Sheet>
   );
 }

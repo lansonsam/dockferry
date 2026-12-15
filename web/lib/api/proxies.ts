@@ -21,11 +21,17 @@ export const nodesApi = {
   update: (id: string, patch: NodePatch) => request(nodeSchema, "PATCH", `/nodes/${id}`, patch),
   import: (text: string, subscriptionId?: string) =>
     request(nodeImportResultSchema, "POST", "/nodes/import", { text, subscriptionId }),
-  delay: async (ids: string[]) => {
+  delay: async (ids: string[], onBatch?: (rows: z.output<typeof delayResultSchema>) => void) => {
     const results: z.output<typeof delayResultSchema> = [];
     for (let offset = 0; offset < ids.length; offset += delayBatchSize) {
       const batch = ids.slice(offset, offset + delayBatchSize);
-      results.push(...(await request(delayResultSchema, "POST", "/nodes/delay", { ids: batch })));
+      const rows = await request(delayResultSchema, "POST", "/nodes/delay", { ids: batch });
+      if (rows.length !== batch.length || new Set(rows.map((r) => r.id)).size !== batch.length || rows.some((r) => !batch.includes(r.id))) {
+        throw new Error("测速结果不完整，请重试");
+      }
+      results.push(...rows);
+      // 跳过项保留在结果中，供进度组件移出队列，不能作为超时样本。
+      onBatch?.(rows);
     }
     return results;
   },

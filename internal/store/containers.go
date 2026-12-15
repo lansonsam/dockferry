@@ -14,18 +14,21 @@ import (
 // 配置（按来源 IP 的路由规则），所以影响生成配置的变化同时记一条草稿，由用户应用。
 
 type ContainerPolicy struct {
-	Name      string
-	Proxied   bool
-	Outbound  string
-	IP        string
-	UpdatedAt int64
+	ContainerID, NetworkID string
+	Name                   string
+	Proxied                bool
+	Outbound               string
+	IP                     string
+	UpdatedAt              int64
 }
 
 // routes 表示这条策略会不会在生成的配置里产生一条路由规则。
-func (p ContainerPolicy) routes() bool { return p.Proxied && p.IP != "" && p.Outbound != "" && p.Outbound != "rule" }
+func (p ContainerPolicy) routes() bool {
+	return p.Proxied && p.IP != "" && p.Outbound != "" && p.Outbound != "rule"
+}
 
 func (db *DB) ListContainerPolicies(ctx context.Context) ([]ContainerPolicy, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name, proxied, outbound, ip, updated_at FROM container_policies ORDER BY name`)
+	rows, err := db.QueryContext(ctx, `SELECT name, proxied, outbound, ip, container_id, network_id, updated_at FROM container_policies ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +36,7 @@ func (db *DB) ListContainerPolicies(ctx context.Context) ([]ContainerPolicy, err
 	out := []ContainerPolicy{}
 	for rows.Next() {
 		var p ContainerPolicy
-		if err := rows.Scan(&p.Name, &p.Proxied, &p.Outbound, &p.IP, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.Name, &p.Proxied, &p.Outbound, &p.IP, &p.ContainerID, &p.NetworkID, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -43,8 +46,8 @@ func (db *DB) ListContainerPolicies(ctx context.Context) ([]ContainerPolicy, err
 
 func (db *DB) GetContainerPolicy(ctx context.Context, name string) (ContainerPolicy, error) {
 	var p ContainerPolicy
-	err := db.QueryRowContext(ctx, db.Rebind(`SELECT name, proxied, outbound, ip, updated_at FROM container_policies WHERE name = ?`), name).
-		Scan(&p.Name, &p.Proxied, &p.Outbound, &p.IP, &p.UpdatedAt)
+	err := db.QueryRowContext(ctx, db.Rebind(`SELECT name, proxied, outbound, ip, container_id, network_id, updated_at FROM container_policies WHERE name = ?`), name).
+		Scan(&p.Name, &p.Proxied, &p.Outbound, &p.IP, &p.ContainerID, &p.NetworkID, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ContainerPolicy{}, ErrNotFound
 	}
@@ -59,15 +62,15 @@ func (db *DB) SaveContainerPolicy(ctx context.Context, p ContainerPolicy, summar
 	}
 	defer tx.Rollback()
 	var old ContainerPolicy
-	err = tx.QueryRowContext(ctx, db.Rebind(`SELECT name, proxied, outbound, ip, updated_at FROM container_policies WHERE name = ?`), p.Name).
-		Scan(&old.Name, &old.Proxied, &old.Outbound, &old.IP, &old.UpdatedAt)
+	err = tx.QueryRowContext(ctx, db.Rebind(`SELECT name, proxied, outbound, ip, container_id, network_id, updated_at FROM container_policies WHERE name = ?`), p.Name).
+		Scan(&old.Name, &old.Proxied, &old.Outbound, &old.IP, &old.ContainerID, &old.NetworkID, &old.UpdatedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
 	p.UpdatedAt = NowMillis()
-	if _, err := tx.ExecContext(ctx, db.Rebind(`INSERT INTO container_policies (name, proxied, outbound, ip, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (name) DO UPDATE SET proxied = excluded.proxied, outbound = excluded.outbound, ip = excluded.ip, updated_at = excluded.updated_at`),
-		p.Name, p.Proxied, p.Outbound, p.IP, p.UpdatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, db.Rebind(`INSERT INTO container_policies (name, proxied, outbound, ip, container_id, network_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (name) DO UPDATE SET proxied = excluded.proxied, outbound = excluded.outbound, ip = excluded.ip, container_id=excluded.container_id, network_id=excluded.network_id, updated_at = excluded.updated_at`),
+		p.Name, p.Proxied, p.Outbound, p.IP, p.ContainerID, p.NetworkID, p.UpdatedAt); err != nil {
 		return 0, err
 	}
 	var rev int64

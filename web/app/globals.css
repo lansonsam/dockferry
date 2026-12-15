@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "@xyflow/react/dist/style.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -171,5 +172,50 @@
 @utility mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+
+@media (prefers-reduced-motion: no-preference) {
+  .speed-sweep { animation: speed-sweep 1.5s ease-in-out infinite; }
+  @keyframes speed-sweep {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(300%); }
+  }
+}
+
+/* eNSP 拓扑画布（@xyflow/react）亮/暗主题适配 */
+.df-topology .react-flow__controls {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 4px 16px -4px rgb(0 0 0 / 0.12);
+  overflow: hidden;
+}
+.df-topology .react-flow__controls-button {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
+  fill: currentColor;
+}
+.df-topology .react-flow__controls-button:hover {
+  background: var(--accent);
+}
+.df-topology .react-flow__minimap {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--card);
+  overflow: hidden;
+}
+.df-topology .react-flow__attribution {
+  display: none;
+}
+.df-topology .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+.df-topology .react-flow__handle:hover {
+  transform: scale(1.3);
 }
 

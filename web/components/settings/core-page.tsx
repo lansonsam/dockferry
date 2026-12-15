@@ -19,7 +19,7 @@ import type { Backend, SingBox } from "@/schemas/system";
 
 const DB_LABEL: Record<string, string> = { sqlite: "SQLite", postgres: "PostgreSQL" };
 
-export function CorePage() {
+export function CorePage({ embedded }: { embedded?: boolean } = {}) {
   const core = useQuery({ queryKey: qk.core(), queryFn: coreApi.get, refetchInterval: 5000 });
   const inv = [qk.core(), qk.overview()];
   // 重启后代理出口可能变了（selector 回落默认成员），顶栏出口跟着刷新
@@ -30,24 +30,31 @@ export function CorePage() {
   const history = c
     ? [...c.backend.history, ...(c.singbox?.history ?? [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     : [];
+  const restartBtn = c?.singbox && (
+    <ConfirmDialog
+      trigger={<Button variant="destructive" size="sm" disabled={restart.isPending}>{restart.isPending ? <Loader2 className="animate-spin" /> : <RotateCw />} 重启 sing-box</Button>}
+      title="重启 sing-box？"
+      description="所有连接会中断 1–2 秒，容器的长连接需要重新建立。"
+      confirmText="sing-box"
+      confirmLabel="重启"
+      onConfirm={() => restart.mutateAsync(undefined)}
+    />
+  );
+
   return (
     <>
-      <PageHeader
-        title="内核管理"
-        description="DockFerry 后端与 sing-box 代理内核的版本和运行状态"
-        actions={
-          c?.singbox && (
-            <ConfirmDialog
-              trigger={<Button variant="destructive" size="sm" disabled={restart.isPending}>{restart.isPending ? <Loader2 className="animate-spin" /> : <RotateCw />} 重启 sing-box</Button>}
-              title="重启 sing-box？"
-              description="所有连接会中断 1–2 秒，容器的长连接需要重新建立。"
-              confirmText="sing-box"
-              confirmLabel="重启"
-              onConfirm={() => restart.mutateAsync(undefined)}
-            />
-          )
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          title="内核管理"
+          description="DockFerry 后端与 sing-box 代理内核的版本和运行状态"
+          actions={restartBtn}
+        />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">DockFerry 后端与 sing-box 代理内核的版本、数据库和运行状态</p>
+          {restartBtn}
+        </div>
+      )}
       {!c ? (
         <Skeleton className="h-60" />
       ) : (

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"dockferry.local/core/internal/gateway"
 	"dockferry.local/core/internal/httpx"
@@ -22,6 +23,7 @@ type Gateway interface {
 	Container(ctx context.Context, id string) (gateway.ContainerDetail, error)
 	SetProxy(ctx context.Context, id string, enabled bool, outbound string) (gateway.ContainerView, int64, error)
 	Restart(ctx context.Context, id string) error
+	InjectDNS(ctx context.Context, id string) (string, error)
 }
 
 // Monitor 提供按容器名聚合的实时速度、24 小时流量和当前连接（M5 实现；nil 时为空）。
@@ -74,6 +76,7 @@ func (m *Module) Mount(r *httpx.Router) {
 	r.Handle("GET /api/v1/containers/{id}", m.get)
 	r.Handle("PUT /api/v1/containers/{id}/proxy", m.setProxy)
 	r.Handle("POST /api/v1/containers/{id}/restart", m.restart)
+	r.Handle("POST /api/v1/containers/{id}/dns/inject", m.injectDNS)
 }
 
 // item 是 containerSchema：编排视图 + 实时速度。
@@ -173,13 +176,24 @@ func (m *Module) restart(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteOK(w)
 }
 
+func (m *Module) injectDNS(w http.ResponseWriter, r *http.Request) {
+	httpx.ExtendDeadline(w, 2*time.Minute)
+	newID, err := m.gw.InjectDNS(r.Context(), r.PathValue("id"))
+	if !writeErr(w, err) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"id": newID})
+}
+
 // writeErr 把编排错误映射成 HTTP；没有错误时返回 true。
+// 错误消息都是网关产出的中文脱敏说明（不含原始守护进程报错与宿主机路径），直接展示。
+// 容器相关接口的冲突/参数错误使用稳定的 DNS 注入错误码（DNS_INJECT_*），其余错误码按原有约定。
 func writeErr(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return true
 	}
 	var ge *gateway.Error
-	msg := err.Error()
+	msg := "Docker 操作失败，请查看面板日志"
 	if errors.As(err, &ge) {
 		msg = ge.Msg
 	}
@@ -193,7 +207,7 @@ func writeErr(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, gateway.ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", msg)
 	default:
-		httpx.WriteError(w, http.StatusBadGateway, "DOCKER_FAILED", "Docker 操作失败："+msg)
+		httpx.WriteError(w, http.StatusBadGateway, "DOCKER_FAILED", msg)
 	}
 	return false
 }

@@ -146,3 +146,6 @@ func (m *Module) ApplySnapshot(ctx context.Context, sourceJSON []byte, reason st
 	}
 	return strconv.ParseInt(*res.SnapshotID, 10, 64)
 }
+
+// SelectionGate 让组装层把面板选择与内核配置替换串行化，避免重载覆盖在途选择。
+func (m *Module) SelectionGate() sync.Locker { return &m.mu }

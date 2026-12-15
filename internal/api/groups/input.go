@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,13 +22,14 @@ func invalid(msg string) error { return &validationError{msg: msg} }
 
 // groupInput 是完整且通过校验的一份策略组输入。
 type groupInput struct {
-	Tag         string      `json:"tag"`
-	Type        string      `json:"type"`
-	Members     []string    `json:"members"`
-	Filter      string      `json:"filter"`
-	TestURL     string      `json:"testUrl"`
-	IntervalSec json.Number `json:"intervalSec"`
-	ToleranceMs json.Number `json:"toleranceMs"`
+	ExcludeFilter string      `json:"excludeFilter"`
+	Tag           string      `json:"tag"`
+	Type          string      `json:"type"`
+	Members       []string    `json:"members"`
+	Filter        string      `json:"filter"`
+	TestURL       string      `json:"testUrl"`
+	IntervalSec   json.Number `json:"intervalSec"`
+	ToleranceMs   json.Number `json:"toleranceMs"`
 }
 
 var groupTypes = []string{"selector", "urltest", "fallback", "loadbalance"}
@@ -65,6 +67,14 @@ func decodeGroupInput(body []byte) (groupInput, error) {
 }
 
 func (in groupInput) validate() error {
+	for _, pattern := range []string{in.Filter, in.ExcludeFilter} {
+		if len(pattern) > 4096 {
+			return invalid("正则表达式过长")
+		}
+		if _, err := regexp.Compile("(?i)" + pattern); err != nil {
+			return invalid("节点正则表达式无效")
+		}
+	}
 	tag := strings.TrimSpace(in.Tag)
 	if tag == "" {
 		return invalid("请输入组名")

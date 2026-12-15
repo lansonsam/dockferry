@@ -56,6 +56,13 @@ var migrations = []migration{
 	{Version: 7, SQL: []string{
 		`UPDATE rulesets SET content = NULL, entries = 0, last_updated = NULL WHERE format = 'binary'`,
 	}},
+	// 旧接管记录不能授权销毁同名实例。旧策略组默认不排除节点。
+	{Version: 8, SQL: []string{
+		`ALTER TABLE container_policies ADD COLUMN container_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE container_policies ADD COLUMN network_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE proxy_groups ADD COLUMN exclude_filter TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE proxy_groups ADD COLUMN selection_epoch TEXT NOT NULL DEFAULT ''`,
+	}},
 }
 
 func (m migration) statements(d Driver) []string {

@@ -55,9 +55,11 @@ type Options struct {
 	ClashAPI  string   // Clash API 监听地址（host:port），默认 127.0.0.1:9090
 	FetchAddr string   // 面板经指定出站下载用的回环 http 入站（host:port），默认 Clash API 端口 +1
 	ReadyWait time.Duration
-	TestURL   string   // Delay 的测速地址
-	DelayMs   int      // Delay 的超时毫秒
-	EchoAPIs  []string // EgressIP 的 echo 服务，按顺序尝试，前一个失败再用下一个
+	TestURL      string                       // Delay 的测速地址
+	DelayMs      int                          // Delay 的超时毫秒
+	EchoAPIs     []string                     // EgressIP 的 echo 服务，按顺序尝试，前一个失败再用下一个
+	LogSink      func(level, message string)  // sing-box 运行日志回调（接入面板总日志）
+	MirrorStderr bool                         // 同时把 sing-box 日志镜像到 stderr（便于 docker logs 排查）
 }
 
 const defaultClashAPI = "127.0.0.1:9090"
@@ -359,14 +361,21 @@ func (l *Local) startLocked(ctx context.Context, bin string) error {
 		return err
 	}
 	cmd := l.command(context.WithoutCancel(ctx), bin, "run", "-c", l.configPath(), "-D", l.dir())
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	var mirror io.Writer
+	if l.MirrorStderr {
+		mirror = os.Stderr
+	}
+	logW := newSingboxLogWriter(l.LogSink, mirror)
+	cmd.Stdout = logW
+	cmd.Stderr = logW
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 sing-box 失败: %w", err)
 	}
 	proc := &procHandle{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		proc.exitErr = cmd.Wait()
+		// 子进程退出后排空日志缓冲里没有换行结尾的短尾行，避免最后一条错误 / 警告丢失。
+		logW.Flush()
 		close(proc.done)
 	}()
 	l.proc = proc

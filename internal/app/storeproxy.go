@@ -285,3 +285,9 @@ func (s trafficStore) PruneTraffic(ctx context.Context, before int64) (int64, er
 func (s trafficStore) TrafficHistory(ctx context.Context, dimension string, from, to int64) ([]store.TrafficRow, error) {
 	return withDB(s.mgr, func(db *store.DB) ([]store.TrafficRow, error) { return db.TrafficHistory(ctx, dimension, from, to) })
 }
+
+func (s resourceStore) ImportWizardSubscription(ctx context.Context, in store.NewSubscription, nodes []store.NewNode, usage json.RawMessage) (store.Subscription, int64, error) {
+	return withRevision(s.mgr, func(db *store.DB) (store.Subscription, int64, error) {
+		return db.ImportWizardSubscription(ctx, in, nodes, usage)
+	})
+}

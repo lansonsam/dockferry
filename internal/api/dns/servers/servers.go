@@ -268,7 +268,20 @@ func (m *Module) test(w http.ResponseWriter, r *http.Request) {
 		}
 		dial = d
 	}
-	elapsed, err := m.probe(r.Context(), s.Type, s.Address, dial, proxied)
+	_, timeout, ok := httpx.ProbeOptions(w, r, "", 0)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
+		defer cancel()
+	}
+	elapsed, err := m.probe(ctx, s.Type, s.Address, dial, proxied)
+	if r.Context().Err() != nil {
+		return
+	}
 	ms := int64(-1)
 	if err == nil {
 		ms = max(elapsed.Milliseconds(), 1)

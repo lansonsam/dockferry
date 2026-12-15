@@ -226,6 +226,7 @@ type ContainerDetail struct {
 	HostConfig struct {
 		NetworkMode string   `json:"NetworkMode"`
 		DNS         []string `json:"Dns"`
+		ShmSize     int64    `json:"ShmSize"` // Engine 默认也会填充正数
 	} `json:"HostConfig"`
 	NetworkSettings struct {
 		Networks map[string]Endpoint `json:"Networks"`

@@ -19,7 +19,7 @@ import {
 import { closeConnections, CONTAINER_DOMAINS, emitSystemEvent, liveConnections, recentDnsFor } from "./live";
 import { routeFor } from "./match";
 import { dnsBypassContainer } from "./seed";
-import { setupCheck, setupClaim, setupComplete, setupNetwork, setupStatus } from "./setup";
+import { setupAdmin, setupCheck, setupClaim, setupComplete, setupNetwork, setupStatus } from "./setup";
 import { daysAgo, randInt, rnd, sleep, uid } from "./random";
 
 type Ctx = { params: Record<string, string>; query: URLSearchParams; body: unknown };
@@ -260,10 +260,14 @@ function measure(n: Node): number | null {
 on("POST", "/nodes/delay", async (ctx) => {
   const { ids } = B<{ ids: string[] }>(ctx);
   await sleep(500 + ids.length * 25);
-  const res: { id: string; latency: number | null }[] = [];
+  const res: { id: string; latency: number | null; skipped?: boolean }[] = [];
   mutateBoth((s) => {
     for (const n of s.nodes) if (ids.includes(n.id)) {
       const existing = res.find((r) => r.id === n.id);
+      if (!n.enabled || existing?.skipped) {
+        if (!existing) res.push({ id: n.id, latency: null, skipped: true });
+        continue;
+      }
       const latency = existing ? existing.latency : measure(n);
       if (!existing) res.push({ id: n.id, latency });
       n.latency = latency;
@@ -385,10 +389,25 @@ draftCrud("/subscriptions", "subscriptions", {
     for (const gr of s.groups) gr.members = gr.members.filter((m) => !removed.has(m));
   },
 });
-on("POST", "/subscriptions/:id/refresh", async ({ params }) => {
+on("POST", "/setup/subscription", async (ctx) => {
+  const { name, url } = B<{ name: string; url: string }>(ctx);
+  const s = db().draft;
+  const id = "wizard-mock";
+  const sub = s.subscriptions.find((x) => x.id === id);
+  if (!sub) s.subscriptions.push({ id, name, url, enabled: true, autoUpdateHours: 24, include: "", exclude: "", renameRules: "", nodeCount: 0, lastUpdated: null, usage: null, history: [] });
+  else if (sub.url !== url || sub.name !== name) {
+    s.nodes = s.nodes.filter((n) => n.subscriptionId !== id);
+    Object.assign(sub, { name, url, nodeCount: 0 });
+  }
+  const result = await refreshSubscription(id);
+  if (!result.history[0]?.ok) throw new ApiError(502, "SUBSCRIPTION_FETCH_FAILED", "订阅下载失败");
+  return { id, ok: true, nodeCount: result.nodeCount };
+});
+on("POST", "/subscriptions/:id/refresh", ({ params }) => refreshSubscription(params.id));
+async function refreshSubscription(id: string) {
   await sleep(900);
   const s = db().draft;
-  const sub = s.subscriptions.find((x) => x.id === params.id);
+  const sub = s.subscriptions.find((x) => x.id === id);
   if (!sub) throw notFound("订阅");
   const fail = !sub.enabled || sub.url.includes("gist.githubusercontent") || rnd() < 0.1;
   if (fail) {
@@ -427,7 +446,7 @@ on("POST", "/subscriptions/:id/refresh", async ({ params }) => {
   const a = db().applied.subscriptions.find((x) => x.id === sub.id);
   if (a) Object.assign(a, { lastUpdated: sub.lastUpdated, usage: structuredClone(sub.usage), history: structuredClone(sub.history) });
   return sub;
-});
+}
 
 /* ------------------------------------------------------------------ */
 /* 策略组                                                               */
@@ -460,10 +479,11 @@ on("PUT", "/groups/:id/selected", (ctx) => {
   if (!out) throw notFound("策略组");
   return db().draft.groups.find((x) => x.id === ctx.params.id);
 });
-on("POST", "/groups/:id/delay", async ({ params }) => {
+on("POST", "/groups/:id/delay", async ({ params, query }) => {
   const s = db().draft;
   const g = s.groups.find((x) => x.id === params.id);
   if (!g) throw notFound("策略组");
+  if (query.get("mode") === "outbound") return [{ id: g.id, latency: randInt(15, 220) }];
   const { groupMembers } = await import("./db");
   const names = new Set(groupMembers(s, g));
   const ids = s.nodes.filter((n) => names.has(n.name)).map((n) => n.id);
@@ -540,15 +560,17 @@ function withUsage(s: ConfigState) {
 /* ------------------------------------------------------------------ */
 /* 容器 / 代理网络（立即生效）                                              */
 /* ------------------------------------------------------------------ */
+const injectedDns = new Map<string, string[]>();
 on("GET", "/containers", () => db().containers);
 on("GET", "/containers/:id", ({ params }) => {
   const c = db().containers.find((x) => x.id === params.id);
   if (!c) throw notFound("容器");
   const ip = c.networks.find((n) => n.proxy)?.ip ?? c.networks[0]?.ip ?? "";
   const heavy = ["qbittorrent", "jellyfin", "immich-machine-learning"].includes(c.name) ? 40 : 2;
+  const configuredDns = injectedDns.get(c.name) ?? (c.name === "jellyfin" ? ["172.30.0.1"] : []);
   return {
     ...c,
-    configuredDns: c.name === "jellyfin" ? ["172.30.0.1"] : [],
+    configuredDns,
     traffic24h: Array.from({ length: 24 }, (_, i) => {
       const h = new Date(Date.now() - (23 - i) * 3600_000);
       const night = h.getHours() >= 1 && h.getHours() <= 6 ? 2.5 : 1;
@@ -590,6 +612,30 @@ on("POST", "/containers/:id/restart", async ({ params }) => {
   c.state = "running";
   c.status = "Up 1 second";
   return ok;
+});
+on("POST", "/containers/:id/dns/inject", async ({ params }) => {
+  await sleep(900);
+  const d = db();
+  const c = d.containers.find((x) => x.id === params.id);
+  if (!c) throw notFound("容器");
+  if (c.composeProject) {
+    throw new ApiError(
+      400,
+      "VALIDATION_FAILED",
+      `容器由 compose 管理：重建出的新容器在下次 compose up 时会被替换回旧配置，请在 compose 文件里写 dns: ["${d.network.gateway}"] 后重建`,
+    );
+  }
+  if (!c.proxied) {
+    throw new ApiError(409, "CONFLICT", `容器尚未加入代理网络 ${d.network.name}，请先加入后再注入 DNS`);
+  }
+  const cur = injectedDns.get(c.name) ?? (c.name === "jellyfin" ? ["172.30.0.1"] : []);
+  if (cur.length === 1 && cur[0] === d.network.gateway) {
+    throw new ApiError(400, "VALIDATION_FAILED", `容器 DNS 已经是 ${d.network.gateway}，无需注入`);
+  }
+  injectedDns.set(c.name, [d.network.gateway]);
+  c.id = `${c.id.slice(0, 8)}${Math.floor(Math.random() * 9000 + 1000)}`;
+  c.status = "Up 1 second";
+  return { id: c.id };
 });
 on("GET", "/network", () => ({ ...db().network, checkedAt: nowIso() }));
 on("PUT", "/network", async (ctx) => {
@@ -716,6 +762,17 @@ on("DELETE", "/dns/cache", ({ query }) => {
 /* ------------------------------------------------------------------ */
 on("DELETE", "/connections/:id", ({ params }) => (closeConnections([params.id]), ok));
 on("DELETE", "/connections", (ctx) => ({ closed: closeConnections((ctx.body as { ids?: string[] } | undefined)?.ids) }));
+on("GET", "/traffic/live", ({ query }) => {
+  const win = Math.min(300, Math.max(1, Number(query.get("window") ?? 60) || 60));
+  const now = Date.now();
+  const points = Array.from({ length: win }, (_, i) => {
+    const phase = (now / 1000 - (win - 1 - i)) * 0.18;
+    const down = Math.round(1_200_000 + Math.sin(phase) * 750_000 + Math.cos(phase * 2.3) * 320_000 + 200_000);
+    const up = Math.round(140_000 + Math.sin(phase * 1.4) * 85_000 + 60_000);
+    return { t: now - (win - 1 - i) * 1000, up: Math.max(0, up), down: Math.max(0, down) };
+  });
+  return { points };
+});
 on("GET", "/traffic/history", ({ query }) => {
   const range = (query.get("range") ?? "24h") as TrafficRange;
   const groupBy = (query.get("groupBy") ?? "container") as TrafficGroupBy;
@@ -931,6 +988,7 @@ on("GET", "/setup/status", () => setupStatus());
 on("POST", "/setup/claim", () => setupClaim());
 on("POST", "/setup/check", () => setupCheck());
 on("POST", "/setup/network", (ctx) => setupNetwork(B(ctx)));
+on("POST", "/setup/admin", (ctx) => setupAdmin(B(ctx)));
 on("POST", "/setup/complete", (ctx) => setupComplete(B(ctx)));
 
 /* ------------------------------------------------------------------ */

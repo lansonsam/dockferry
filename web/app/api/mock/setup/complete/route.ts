@@ -2,10 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { setMockSession } from "@/lib/session";
 import { isMockMode, mockServerState } from "@/lib/mock-server-state";
 
-/** 仅 mock 模式：标记已初始化、记住新密码，并直接登录 */
+/** 仅 mock 模式：应用后签发正式会话 */
 export async function POST(request: NextRequest) {
   if (!isMockMode()) return NextResponse.json({ error: { code: "NOT_FOUND", message: "mock 未启用" } }, { status: 404 });
-  const body = (await request.json().catch(() => ({}))) as { password?: string };
+  const body = (await request.json().catch(() => ({}))) as { snapshotId?: string };
   const s = mockServerState();
   if (s.initialized) return NextResponse.json({ error: { code: "ALREADY_INITIALIZED", message: "已完成初始化" } }, { status: 409 });
   if (!s.lease || s.lease.expires <= Date.now()) {
@@ -14,12 +14,11 @@ export async function POST(request: NextRequest) {
   if (request.cookies.get("dockferry_setup")?.value !== s.lease.token) {
     return NextResponse.json({ error: { code: "SETUP_IN_PROGRESS", message: "当前正在初始化，禁止访问" } }, { status: 423 });
   }
-  if (body.password) s.password = body.password;
-  if (!s.password) {
-    return NextResponse.json({ error: { code: "VALIDATION_FAILED", message: "首次初始化必须设置管理员密码" } }, { status: 400 });
+  if (!s.password || !body.snapshotId) {
+    return NextResponse.json({ error: { code: "SETUP_NOT_READY", message: "请先成功应用网关配置" } }, { status: 409 });
   }
   s.initialized = true;
-  const res = NextResponse.json({ ok: true });
+  const res = NextResponse.json({ ok: true, initialized: true });
   delete s.lease;
   res.cookies.set("dockferry_setup", "", { path: "/api/mock/setup", maxAge: 0 });
   setMockSession(res, request);

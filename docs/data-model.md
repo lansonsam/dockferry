@@ -63,3 +63,11 @@ go test ./internal/store -run TestPostgres -v -count=1
 ```
 
 测试在临时 schema `dockferry_test_<随机>` 里建表，结束后删除，不影响库里原有的表。
+
+### v8 运行语义
+
+`container_policies.container_id` 和 `network_id` 绑定接管实例，空串或漂移时拒绝自动重建，按名对账不更新授权。向导把本次订阅 ID 存入 `meta.wizard_subscription_id`，与来源、节点和草稿一起提交。仅向导租约可换源，普通订阅不按名称复用。
+
+`proxy_groups.exclude_filter` 为空时不排除。旧库保留原测速参数和 DNS 出站。全量 `urltest`（`filter = .*`）按节点顺序最多补入 24 个自动成员，精确正则与手选不截断。新向导默认 600 秒、120 ms，排除提示和高倍率节点。旧组可在编辑页使用推荐值后应用。
+
+面板选择成功后写 `selected` 和随机 `proxy_groups.selection_epoch`。sing-box 1.14 在 `-D` 指定的数据目录使用 `dockferry.db`，同一选择代次重启复用缓存，下一次应用新代次时由数据库默认值初始化。恢复旧备份后应核对选择。直接修改 Clash API 不会同步面板数据库。

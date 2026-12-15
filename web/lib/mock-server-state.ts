@@ -24,6 +24,7 @@ export function mockSetupStatus(s: MockServerState) {
   return {
     initialized: s.initialized,
     hasPassword: !!s.password,
+    setupAuthorized: false,
     version: "0.1.0",
     panelOnly: false,
     features: s.initialized ? ["proxies", "settings", "config", "monitor", "security", "backup", "dns", "containers"] : [],

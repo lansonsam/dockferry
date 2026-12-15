@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { SecurityPage } from "@/components/settings/security-page";
-
-export const metadata: Metadata = { title: "安全" };
+import { redirect } from "next/navigation";
 
 export default function SecurityRoute() {
-  return (
-    <SecurityPage />
-  );
+  redirect("/settings/general?tab=security");
 }

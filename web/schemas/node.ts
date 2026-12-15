@@ -222,10 +222,10 @@ export const nodeImportResultSchema = z.object({
 export type NodeImportResult = z.infer<typeof nodeImportResultSchema>;
 
 export const delayResultSchema = z.array(
-  z.object({ id: idSchema, latency: z.number().nullable() }),
+  z.object({ id: idSchema, skipped: z.boolean().default(false), latency: z.number().nullable() }),
 );
 
-/** 地区代码 → 名称（国旗用 CountryFlag 组件渲染 SVG） */
+/** 常用地区简称（置顶与简洁显示；其余全部 ISO 国家/地区自动由 Intl.DisplayNames 提供中文名） */
 export const REGIONS: Record<string, { name: string }> = {
   HK: { name: "香港" },
   JP: { name: "日本" },
@@ -235,9 +235,66 @@ export const REGIONS: Record<string, { name: string }> = {
   KR: { name: "韩国" },
   DE: { name: "德国" },
   GB: { name: "英国" },
+  FR: { name: "法国" },
+  NL: { name: "荷兰" },
+  CA: { name: "加拿大" },
+  AU: { name: "澳大利亚" },
+  RU: { name: "俄罗斯" },
+  TR: { name: "土耳其" },
+  IN: { name: "印度" },
+  MO: { name: "澳门" },
   CN: { name: "中国" },
+  AE: { name: "阿联酋" },
 };
-export const regionOf = (code: string) => REGIONS[code] ?? { name: "未知" };
+
+let zhRegionNames: Intl.DisplayNames | null | undefined;
+let enRegionNames: Intl.DisplayNames | null | undefined;
+
+function getRegionDisplay(lang: "zh-CN" | "en"): Intl.DisplayNames | null {
+  if (lang === "zh-CN") {
+    if (zhRegionNames === undefined) {
+      try {
+        zhRegionNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
+      } catch {
+        zhRegionNames = null;
+      }
+    }
+    return zhRegionNames;
+  }
+  if (enRegionNames === undefined) {
+    try {
+      enRegionNames = new Intl.DisplayNames(["en"], { type: "region" });
+    } catch {
+      enRegionNames = null;
+    }
+  }
+  return enRegionNames;
+}
+
+/** 把地区代码规范化：去空白、转大写、UK → GB。统计、筛选、显示共用同一套规则。 */
+export function normalizeRegion(code: string | null | undefined): string {
+  const key = (code ?? "").trim().toUpperCase();
+  return key === "UK" ? "GB" : key;
+}
+
+/** 全球全部 ISO 两位地区代码 → 中文名（含英文搜索别名） */
+export function regionOf(code: string): { name: string; en?: string } {
+  const key = normalizeRegion(code);
+  if (!key) return { name: "未知" };
+  if (REGIONS[key]) return { name: REGIONS[key].name, en: getRegionDisplay("en")?.of(key) };
+  // 只有标准 2 位 ISO 字母码才调用 Intl.DisplayNames.of（历史值如 USA、香港 等直接回退原文，不抛 RangeError）
+  if (/^[A-Z]{2}$/.test(key)) {
+    try {
+      const en = getRegionDisplay("en")?.of(key);
+      const zh = getRegionDisplay("zh-CN")?.of(key);
+      if (zh && zh !== key) return { name: zh, en };
+      return { name: key, en };
+    } catch {
+      // 非法代码：回退原文
+    }
+  }
+  return { name: key };
+}
 
 /** 各协议的表单字段（NodeForm 按协议动态渲染） */
 export type FieldSpec =

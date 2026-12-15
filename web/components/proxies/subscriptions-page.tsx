@@ -118,7 +118,7 @@ function UsageBar({ s }: { s: Subscription }) {
   );
 }
 
-export function SubscriptionsPage() {
+export function SubscriptionsPage({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const subs = useSubscriptions();
   const [formOpen, setFormOpen] = useState(false);
@@ -160,22 +160,27 @@ export function SubscriptionsPage() {
     success: (_, s) => `已删除订阅「${s.name}」及其节点`,
   });
 
+  const actions = (
+    <>
+      <Button variant="outline" size="sm" disabled={refreshing.size > 0 || !subs.data?.length} onClick={() => void refresh((subs.data ?? []).filter((s) => s.enabled).map((s) => s.id))}>
+        {refreshing.size > 0 ? <Loader2 className="animate-spin" /> : <RefreshCw />} 全部更新
+      </Button>
+      <Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}>
+        <Plus /> 添加订阅
+      </Button>
+    </>
+  );
+
   return (
     <>
-      <PageHeader
-        title="订阅"
-        description="自动拉取并更新节点"
-        actions={
-          <>
-            <Button variant="outline" size="sm" disabled={refreshing.size > 0 || !subs.data?.length} onClick={() => void refresh((subs.data ?? []).filter((s) => s.enabled).map((s) => s.id))}>
-              {refreshing.size > 0 ? <Loader2 className="animate-spin" /> : <RefreshCw />} 全部更新
-            </Button>
-            <Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}>
-              <Plus /> 添加订阅
-            </Button>
-          </>
-        }
-      />
+      {!embedded ? (
+        <PageHeader title="订阅" description="自动拉取并更新节点" actions={actions} />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">自动拉取并更新节点</p>
+          <div className="flex items-center gap-2">{actions}</div>
+        </div>
+      )}
       <QueryState
         query={subs}
         skeleton={<CardsSkeleton count={3} />}

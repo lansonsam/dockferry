@@ -118,8 +118,10 @@ func init() {
 	add("GET /api/v1/setup/status", Doc{Title: "初始化状态", Desc: "公开接口，前端据此决定进入初始化向导还是登录页。",
 		Response: raw(`{"initialized": false, "hasPassword": false, "version": "0.1.0", "panelOnly": true, "database": {"driver": "", "locked": false, "ready": false}}`)})
 	add("POST /api/v1/setup/claim", Doc{Title: "领取初始化凭证", Desc: "打开向导时调用，返回初始化状态。首次初始化仅允许一个浏览器持有 15 分钟有效的 HttpOnly Cookie。"})
-	add("POST /api/v1/setup/complete", Doc{Title: "完成初始化",
-		Desc: "先调用 setup/claim，携带凭证设置管理员密码并选择数据库，成功后签发会话 Cookie。只能成功一次；数据库由环境变量固定时不能传 database。",
+	add("POST /api/v1/setup/subscription", Doc{Title: "导入向导订阅", Desc: "仅限向导租约，重试时复用本次来源。", Body: []Field{req("name", "string", "订阅名称"), req("url", "string", "订阅地址")}, Response: raw(`{"id":"wizard-example","ok":true,"nodeCount":1}`)})
+	add("POST /api/v1/setup/complete", Doc{Title: "完成网关初始化", Desc: "配置应用成功后，携带向导凭证及 snapshotId 换取正式会话。", Body: []Field{req("snapshotId", "string", "成功应用的配置修订 ID")}, Response: raw(`{"ok":true,"initialized":true}`)})
+	add("POST /api/v1/setup/admin", Doc{Title: "设置或验证管理员",
+		Desc: "先调用 setup/claim，携带凭证设置管理员密码并选择数据库，仅面板模式直接登录，网关模式继续使用受限向导凭证；数据库由环境变量固定时不能传 database。",
 		Body: []Field{
 			req("password", "string", "管理员密码，至少 8 位"),
 			opt("database", "object", "数据库选择；不传时用环境变量指定的数据库，否则默认 SQLite"),
@@ -127,7 +129,7 @@ func init() {
 			opt("database.dsn", "string", "SQLite 为文件路径（可省略）；PostgreSQL 为连接串"),
 		},
 		Example:  raw(`{"password": "", "database": {"driver": "sqlite"}}`),
-		Response: raw(`{"ok": true, "nodesAdded": 0, "containersJoined": 0, "snapshotId": null}`)})
+		Response: raw(`{"ok": true, "initialized": false}`)})
 	add("POST /api/v1/setup/check", Doc{Title: "环境检查", Desc: "检查 Docker socket、nftables、TPROXY、sing-box、端口和 Tailscale。",
 		Response: raw(`[{"id": "docker", "name": "Docker socket", "status": "pass", "detail": "/var/run/docker.sock 可访问", "fix": null}]`)})
 	add("POST /api/v1/setup/network", Doc{Title: "创建代理网络", Desc: "一键创建 dockferry-net，立即执行。",
@@ -176,7 +178,9 @@ func init() {
 	add("POST /api/v1/nodes/import", Doc{Title: "导入分享链接", Desc: "粘贴一行一个的分享链接（vmess:// vless:// trojan:// ss:// hy2:// …）。" + draftNote,
 		Body:    []Field{req("text", "string", "分享链接文本，一行一个"), opt("subscriptionId", "string", "归属的订阅 ID")},
 		Example: raw(`{"text": "vless://…"}`), Response: raw(`{"added": 1, "skipped": 0, "errors": []}`)})
-	add("POST /api/v1/nodes/delay", Doc{Title: "批量测速", Body: []Field{req("ids", "string[]", "节点 ID 列表")},
+	probeTimeout := opt("timeoutMs", "number", "单次超时，可选 2000、3000、5000、10000 毫秒")
+	probeTarget := opt("target", "string", "可选全局测速页中的 Google、Cloudflare 或 Apple 预设地址")
+	add("POST /api/v1/nodes/delay", Doc{Title: "批量测速", Query: []Field{probeTarget, probeTimeout}, Body: []Field{req("ids", "string[]", "节点 ID 列表")},
 		Example: raw(`{"ids": ["n_1"]}`), Response: raw(`[{"id": "n_1", "latency": 128}]`)})
 	add("POST /api/v1/nodes/export", Doc{Title: "导出分享链接", Desc: "返回的链接里含节点密钥，注意保管。", Body: []Field{req("ids", "string[]", "节点 ID 列表")},
 		Example: raw(`{"ids": ["n_1"]}`), Response: raw(`["vless://…"]`)})
@@ -191,8 +195,8 @@ func init() {
 	}, subInput, subItem)
 	add("POST /api/v1/subscriptions/{id}/refresh", Doc{Title: "立即更新订阅", Desc: "由 Go 拉取订阅：限制协议、重定向、超时和大小，默认不访问内网地址。", Params: idParam("订阅"), Response: raw(subItem)})
 
-	groupInput := `{"tag": "自动选择", "type": "urltest", "members": ["香港 01"], "filter": "", "testUrl": "https://www.gstatic.com/generate_204", "intervalSec": 300, "toleranceMs": 50}`
-	groupItem := `{"id": "g_1", "tag": "自动选择", "type": "urltest", "members": ["香港 01"], "filter": "", "testUrl": "https://www.gstatic.com/generate_204", "intervalSec": 300, "toleranceMs": 50, "selected": null}`
+	groupInput := `{"tag": "自动选择", "type": "urltest", "members": ["香港 01"], "filter": "", "testUrl": "https://www.gstatic.com/generate_204", "excludeFilter": "", "intervalSec": 600, "toleranceMs": 120}`
+	groupItem := `{"id": "g_1", "tag": "自动选择", "type": "urltest", "members": ["香港 01"], "filter": "", "testUrl": "https://www.gstatic.com/generate_204", "excludeFilter": "", "intervalSec": 600, "toleranceMs": 120, "selected": null}`
 	crud("/api/v1/groups", "策略组", draftNote, []Field{
 		req("tag", "string", "组名，1–32 字，不能是 direct / block"), req("type", `"selector" | "urltest" | "fallback" | "loadbalance"`, "类型"),
 		req("members", "string[]", "成员：节点名或其他策略组 tag，按顺序"), req("filter", "string", "按节点名自动纳入（正则），为空不启用"),
@@ -203,7 +207,7 @@ func init() {
 		Example: raw(`{"ids": ["g_2", "g_1"]}`), Response: raw(okResp)})
 	add("PUT /api/v1/groups/{id}/selected", Doc{Title: "切换手动选择", Desc: "只对 selector 有效，立即生效、不走草稿；内核切换成功后才返回成功。",
 		Params: idParam("策略组"), Body: []Field{req("member", "string", "要选中的成员（节点名或策略组 tag）")}, Example: raw(`{"member": "香港 01"}`), Response: raw(groupItem)})
-	add("POST /api/v1/groups/{id}/delay", Doc{Title: "策略组测速", Params: idParam("策略组"), Response: raw(`[{"id": "n_1", "latency": 128}, {"id": "n_2", "latency": null}]`)})
+	add("POST /api/v1/groups/{id}/delay", Doc{Title: "策略组测速", Query: []Field{probeTarget, probeTimeout, opt("mode", "string", "传 outbound 只测当前出站，默认测组成员")}, Params: idParam("策略组"), Response: raw(`[{"id": "n_1", "latency": 128}, {"id": "n_2", "latency": null}]`)})
 
 	ruleInput := `{"type": "domain_suffix", "values": ["github.com"], "logicalMode": "and", "conditions": [], "invert": false, "outbound": "自动选择", "note": "", "enabled": true}`
 	ruleItem := `{"id": "r_1", "type": "domain_suffix", "values": ["github.com"], "logicalMode": "and", "conditions": [], "invert": false, "outbound": "自动选择", "note": "", "enabled": true, "hits": 0}`
@@ -266,6 +270,8 @@ func init() {
 		Params: idParam("容器"), Body: []Field{req("enabled", "boolean", "是否走代理"), req("outbound", "string", "出站：策略组或节点")},
 		Example: raw(`{"enabled": true, "outbound": "自动选择"}`), Response: raw(container)})
 	add("POST /api/v1/containers/{id}/restart", Doc{Title: "重启容器", Params: idParam("容器"), Response: raw(okResp)})
+	add("POST /api/v1/containers/{id}/dns/inject", Doc{Title: "重建并注入 DNS", Desc: "按原配置重建非 Compose 容器，把 Docker DNS 指向代理网络网关；成功返回新容器 ID。失败会尝试补偿，状态未定或旧容器清理失败时需核查现场。",
+		Params: idParam("容器"), Response: raw(`{"id": "c0ffee2"}`)})
 	network := `{"name": "dockferry-net", "status": "ok", "driver": "bridge", "subnet": "172.30.0.0/24", "gateway": "172.30.0.1", "gwPriority": 100, "drift": [], "nftables": [], "members": 3, "checkedAt": "2026-12-01T10:00:00Z"}`
 	add("GET /api/v1/network", Doc{Title: "代理网络状态", Desc: "status 为 drift 时，drift 列出和期望配置不一致的地方。", Response: raw(network)})
 	add("PUT /api/v1/network", Doc{Title: "修改代理网络",
@@ -286,7 +292,7 @@ func init() {
 		req("group", `"domestic" | "foreign" | "bootstrap"`, "分组"), req("address", "string", "地址"),
 		req("detour", "string", "查询走的出站"), req("enabled", "boolean", "是否启用"),
 	}, dnsSrvInput, dnsSrvItem)
-	add("POST /api/v1/dns/servers/{id}/test", Doc{Title: "测试上游", Desc: "测一次查询延迟，结果写进 latency。", Params: idParam("DNS 上游"), Response: raw(dnsSrvItem)})
+	add("POST /api/v1/dns/servers/{id}/test", Doc{Title: "测试上游", Query: []Field{probeTimeout}, Desc: "测一次查询延迟，结果写进 latency。", Params: idParam("DNS 上游"), Response: raw(dnsSrvItem)})
 
 	dnsRuleInput := `{"matchType": "geosite", "values": ["cn"], "server": "ds_1", "disableCache": false, "enabled": true}`
 	crud("/api/v1/dns/rules", "DNS 分流规则", draftNote, []Field{
@@ -336,6 +342,10 @@ func init() {
 	add("DELETE /api/v1/connections", Doc{Title: "批量断开连接", Desc: "不传请求体（或省略 ids）表示断开全部；ids 为空数组时不断开任何连接。closed 只计实际存在的连接。内核未运行 409。",
 		Body: []Field{opt("ids", "string[]", "要断开的连接 ID")}, Example: raw(`{"ids": ["conn_1"]}`), Response: raw(`{"closed": 1}`)})
 	add("GET /ws/connections", Doc{Title: "实时连接", Desc: wsNote + "每秒推送当前全部连接（速度由相邻两次快照算出）。内核未运行时握手 409；推送中内核停止以 1013 关闭。"})
+	add("GET /api/v1/traffic/live", Doc{Title: "实时速率缓冲",
+		Desc:     "返回后台常驻采集器保留的最近实时上下行速率（默认 60 秒，最多 300 秒），用于页面打开或刷新时立即恢复实时曲线。",
+		Query:    []Field{opt("window", "number", "返回最近秒数（1-300，默认 60）")},
+		Response: raw(`{"points": [{"t": 1765700000000, "up": 1024, "down": 65536}]}`)})
 	add("GET /api/v1/traffic/history", Doc{Title: "历史流量",
 		Query:    []Field{req("range", `"24h" | "7d" | "30d" | "12m"`, "时间范围"), req("groupBy", `"container" | "node" | "outbound"`, "分组维度")},
 		Response: raw(`{"range": "24h", "groupBy": "container", "keys": ["qbittorrent"], "buckets": [{"t": "2026-12-01T10:00:00Z", "qbittorrent": 1048576}], "totals": [{"key": "qbittorrent", "up": 1024, "down": 1048576}]}`)})

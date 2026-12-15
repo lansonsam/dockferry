@@ -1,10 +1,13 @@
 "use client";
 
+import { useSpeed } from "@/components/common/speed-progress";
+
 import { useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  Activity,
   ClipboardPaste,
   LayoutGrid,
   List,
@@ -17,6 +20,7 @@ import {
   QrCode,
   Rss,
   Search,
+  Server,
   Trash2,
   X,
   Zap,
@@ -26,6 +30,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -44,38 +49,67 @@ import { useNodes, useSubscriptions } from "@/hooks/queries";
 import { useDraftMutation } from "@/hooks/use-api";
 import { nodesApi } from "@/lib/api/proxies";
 import { qk } from "@/lib/query-keys";
-import { PROTOCOL_LABEL, PROTOCOLS, REGIONS, type Node, type NodeInput, type OptionalNodeSecret } from "@/schemas/node";
+import { PROTOCOL_LABEL, PROTOCOLS, normalizeRegion, regionOf, type Node, type NodeInput, type OptionalNodeSecret } from "@/schemas/node";
 import { CountryFlag } from "@/components/common/country-flag";
+import { ProtocolBadge, ProtocolIcon } from "@/components/common/protocol-badge";
 import { useColumnToggle } from "@/components/common/column-toggle";
 import { useUiStore } from "@/stores/ui-store";
 import { cn, formatRelative } from "@/lib/utils";
 import { NodeForm } from "./node-form";
 import { NodeImportDialog } from "./node-import-dialog";
 import { ExportDialog } from "./export-dialog";
-import Link from "next/link";
+import { SubscriptionsPage } from "./subscriptions-page";
+import { SpeedTestPage } from "@/components/speedtest/speed-test-page";
 
 const ALL = "__all";
 
 export function NodesPage() {
   const qc = useQueryClient();
+  const router = useRouter();
+  const pathname = usePathname();
   const params = useSearchParams();
   const nodes = useNodes();
   const { data: subs } = useSubscriptions();
   const view = useUiStore((s) => s.nodeView);
   const setView = useUiStore((s) => s.setNodeView);
 
+  const rawTab = params.get("tab");
+  const tab = rawTab === "speedtest" ? "speedtest" : rawTab === "subscriptions" ? "subscriptions" : "nodes";
+  const setTab = (next: string) => {
+    const sp = new URLSearchParams(params.toString());
+    if (next === "speedtest" || next === "subscriptions") sp.set("tab", next);
+    else sp.delete("tab");
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+
   const [q, setQ] = useState(params.get("q") ?? "");
   const [sub, setSub] = useState(ALL);
   const [proto, setProto] = useState(ALL);
   const [region, setRegion] = useState(ALL);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [testing, setTesting] = useState<Set<string>>(new Set());
+  const { test, progress, global: speedGlobal } = useSpeed();
+  const testing = progress?.kind === "nodes" || progress?.kind === "global" ? progress.pending : new Set<string>();
+  const globalRunning = speedGlobal.run.phase === "running";
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Node | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [exportIds, setExportIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState<Node[] | null>(null);
   const cols = useColumnToggle({ protocol: "协议", server: "地址", source: "来源", tested: "测速时间" }, ["protocol"]);
+
+  const availableRegions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of nodes.data ?? []) {
+      // 统计与筛选共用同一规范化（trim + 大写 + UK→GB）：带空格 / 小写 / UK 的地区能计数也能选中。
+      const code = normalizeRegion(n.region);
+      if (!code) continue;
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([code, count]) => ({ code, name: regionOf(code).name, count }));
+  }, [nodes.data]);
 
   const filtered = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -84,33 +118,11 @@ export function NodesPage() {
         (!kw || n.name.toLowerCase().includes(kw) || n.server.toLowerCase().includes(kw)) &&
         (sub === ALL || (sub === "manual" ? n.subscriptionId === null : n.subscriptionId === sub)) &&
         (proto === ALL || n.protocol === proto) &&
-        (region === ALL || n.region === region),
+        (region === ALL || normalizeRegion(n.region) === region),
     );
   }, [nodes.data, q, sub, proto, region]);
 
   const subName = (id: string | null) => (id ? (subs?.find((s) => s.id === id)?.name ?? "订阅") : "手动");
-
-  const test = async (ids: string[]) => {
-    setTesting((s) => new Set([...s, ...ids]));
-    try {
-      const res = await nodesApi.delay(ids);
-      qc.setQueryData<Node[]>(qk.nodes.list(), (old) =>
-        old?.map((n) => {
-          const r = res.find((x) => x.id === n.id);
-          return r ? { ...n, latency: r.latency, testedAt: new Date().toISOString() } : n;
-        }),
-      );
-      if (ids.length > 1) toast.success(`测速完成：${res.filter((r) => r.latency !== null && r.latency > 0).length}/${res.length} 可用`);
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setTesting((s) => {
-        const n = new Set(s);
-        ids.forEach((i) => n.delete(i));
-        return n;
-      });
-    }
-  };
 
   // 乐观更新：开关立即翻转，失败回滚
   const toggle = useMutation({
@@ -145,6 +157,7 @@ export function NodesPage() {
   });
 
   const selIds = [...selected].filter((id) => filtered.some((n) => n.id === id));
+  const measurable = filtered.filter((n) => n.enabled && selected.has(n.id)).map((n) => n.id);
   const allSelected = filtered.length > 0 && selIds.length === filtered.length;
   const toggleSel = (id: string) =>
     setSelected((s) => {
@@ -170,7 +183,7 @@ export function NodesPage() {
         <DropdownMenuItem onClick={() => openEdit(n)}>
           <Pencil /> 编辑
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => void test([n.id])}>
+        <DropdownMenuItem disabled={!n.enabled} onClick={() => void test([n.id])}>
           <Zap /> 测速
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => setExportIds([n.id])}>
@@ -187,24 +200,58 @@ export function NodesPage() {
   return (
     <>
       <PageHeader
-        title="节点"
-        description={nodes.data ? `${nodes.data.length} 个节点 · ${nodes.data.filter((n) => n.enabled).length} 个启用` : undefined}
+        title="节点与订阅"
+        description={
+          tab === "speedtest"
+            ? "一次检测全部节点、策略组与 DNS 上游的连通性和延迟，切回列表继续后台运行"
+            : tab === "subscriptions"
+              ? "自动拉取、过滤并更新远程机场订阅"
+              : nodes.data
+                ? `${nodes.data.length} 个节点 · ${nodes.data.filter((n) => n.enabled).length} 个启用`
+                : undefined
+        }
         actions={
-          <>
-            <Button variant="outline" onClick={() => void test(filtered.filter((n) => n.enabled).map((n) => n.id))} disabled={testing.size > 0 || filtered.length === 0}>
-              {testing.size > 0 ? <Loader2 className="animate-spin" /> : <Zap />} 测速
-            </Button>
-            <Button variant="outline" onClick={() => setImportOpen(true)}>
-              <ClipboardPaste /> 导入
-            </Button>
-            <Button onClick={() => openEdit(null)}>
-              <Plus /> 添加节点
-            </Button>
-          </>
+          tab === "nodes" ? (
+            <>
+              <Button variant="outline" onClick={() => void test(filtered.filter((n) => n.enabled).map((n) => n.id))} disabled={progress?.phase === "running" || !filtered.some((n) => n.enabled)}>
+                {testing.size > 0 ? <Loader2 className="animate-spin" /> : <Zap />} 快速测速
+              </Button>
+              <Button variant="outline" onClick={() => setImportOpen(true)}>
+                <ClipboardPaste /> 导入
+              </Button>
+              <Button onClick={() => openEdit(null)}>
+                <Plus /> 添加节点
+              </Button>
+            </>
+          ) : undefined
         }
       />
 
-      <div className="mb-6 flex flex-wrap items-center gap-3">
+      <div className="mb-6 flex items-center justify-between gap-3">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList>
+            <TabsTrigger value="nodes" className="gap-1.5 px-3.5">
+              <Server className="size-3.5" /> 节点列表
+            </TabsTrigger>
+            <TabsTrigger value="subscriptions" className="gap-1.5 px-3.5">
+              <Rss className="size-3.5" /> 订阅管理
+              {subs && <span className="font-mono text-xs text-muted-foreground">{subs.length}</span>}
+            </TabsTrigger>
+            <TabsTrigger value="speedtest" className="gap-1.5 px-3.5">
+              <Activity className={cn("size-3.5", globalRunning && "animate-pulse text-sky-500")} /> 全局测速
+              {globalRunning && <span className="size-1.5 rounded-full bg-sky-500 motion-safe:animate-ping" />}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+
+      {tab === "speedtest" ? (
+        <SpeedTestPage embedded />
+      ) : tab === "subscriptions" ? (
+        <SubscriptionsPage embedded />
+      ) : (
+        <>
+          <div className="mb-6 flex flex-wrap items-center gap-3">
         <div className="relative w-full sm:w-72">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input data-page-search value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索节点" className="pl-9" />
@@ -221,16 +268,23 @@ export function NodesPage() {
           <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>全部协议</SelectItem>
-            {PROTOCOLS.map((p) => <SelectItem key={p} value={p}>{PROTOCOL_LABEL[p]}</SelectItem>)}
+            {PROTOCOLS.map((p) => (
+              <SelectItem key={p} value={p}>
+                <span className="inline-flex items-center gap-1.5">
+                  <ProtocolIcon protocol={p} /> {PROTOCOL_LABEL[p]}
+                </span>
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
         <Select value={region} onValueChange={setRegion}>
           <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>全部地区</SelectItem>
-            {Object.entries(REGIONS).map(([c, r]) => (
-              <SelectItem key={c} value={c}>
-                <CountryFlag code={c} /> {r.name}
+            {availableRegions.map((r) => (
+              <SelectItem key={r.code} value={r.code}>
+                <CountryFlag code={r.code} /> {r.name}
+                <span className="ml-1 font-mono text-xs text-muted-foreground">({r.count})</span>
               </SelectItem>
             ))}
           </SelectContent>
@@ -247,7 +301,7 @@ export function NodesPage() {
       {selIds.length > 0 && (
         <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border bg-muted/40 px-4 py-3">
           <span className="mr-2">已选 <b className="tabular-nums">{selIds.length}</b> 个</span>
-          <Button size="sm" variant="outline" onClick={() => void test(selIds)}><Zap /> 测速</Button>
+          <Button size="sm" variant="outline" disabled={!measurable.length || progress?.phase === "running"} onClick={() => void test(measurable)}><Zap /> 测速</Button>
           <Button size="sm" variant="outline" onClick={() => toggle.mutate({ ids: selIds, enabled: true })}><Power /> 启用</Button>
           <Button size="sm" variant="outline" onClick={() => toggle.mutate({ ids: selIds, enabled: false })}><PowerOff /> 禁用</Button>
           <Button size="sm" variant="outline" onClick={() => setExportIds(selIds)}><QrCode /> 导出</Button>
@@ -262,7 +316,7 @@ export function NodesPage() {
         <ErrorState error={nodes.error} onRetry={() => void nodes.refetch()} />
       ) : (nodes.data ?? []).length === 0 ? (
         <EmptyState title="还没有节点" description="添加订阅，或粘贴分享链接">
-          <Button asChild variant="outline"><Link href="/proxies/subscriptions"><Rss /> 添加订阅</Link></Button>
+          <Button variant="outline" onClick={() => setTab("subscriptions")}><Rss /> 添加订阅</Button>
           <Button onClick={() => setImportOpen(true)}><ClipboardPaste /> 粘贴链接</Button>
         </EmptyState>
       ) : filtered.length === 0 ? (
@@ -292,12 +346,13 @@ export function NodesPage() {
                 <span className="min-w-0 flex-1 truncate font-medium" title={`${n.server}:${n.port}`}>{n.name}</span>
                 {menu(n)}
               </div>
-              <div className="mt-4 flex items-center gap-3">
+              <div className="mt-4 flex items-center gap-2">
+                <ProtocolBadge protocol={n.protocol} className="text-[11px]" />
                 <span className="truncate text-xs text-muted-foreground">
-                  {PROTOCOL_LABEL[n.protocol]} · {subName(n.subscriptionId)}
+                  {subName(n.subscriptionId)}
                 </span>
                 <div className="ml-auto flex items-center gap-3">
-                  <LatencyPill ms={n.latency} loading={testing.has(n.id)} onTest={() => void test([n.id])} />
+                  <LatencyPill ms={n.latency} loading={testing.has(n.id)} onTest={n.enabled ? () => void test([n.id]) : undefined} />
                   <Switch checked={n.enabled} onCheckedChange={(v) => toggle.mutate({ ids: [n.id], enabled: v })} aria-label="启用" />
                 </div>
               </div>
@@ -331,18 +386,20 @@ export function NodesPage() {
                       <CountryFlag code={n.region} /> {n.name}
                     </span>
                   </TableCell>
-                  {cols.show("protocol") && <TableCell className="text-muted-foreground">{PROTOCOL_LABEL[n.protocol]}</TableCell>}
+                  {cols.show("protocol") && <TableCell><ProtocolBadge protocol={n.protocol} /></TableCell>}
                   {cols.show("server") && <TableCell><Mono className="text-muted-foreground">{n.server}:{n.port}</Mono></TableCell>}
                   {cols.show("source") && <TableCell className="text-muted-foreground">{subName(n.subscriptionId)}</TableCell>}
-                  <TableCell><LatencyPill ms={n.latency} loading={testing.has(n.id)} onTest={() => void test([n.id])} /></TableCell>
+                  <TableCell><LatencyPill ms={n.latency} loading={testing.has(n.id)} onTest={n.enabled ? () => void test([n.id]) : undefined} /></TableCell>
                   {cols.show("tested") && <TableCell className="text-xs text-muted-foreground">{formatRelative(n.testedAt)}</TableCell>}
                   <TableCell><Switch checked={n.enabled} onCheckedChange={(v) => toggle.mutate({ ids: [n.id], enabled: v })} /></TableCell>
                   <TableCell>{menu(n)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
-          </Table>
-        </div>
+              </Table>
+            </div>
+          )}
+        </>
       )}
 
       <NodeForm open={formOpen} onOpenChange={setFormOpen} initial={editing} onSubmit={(input, clearSecret) => save.mutate({ input, clearSecret })} pending={save.isPending} />

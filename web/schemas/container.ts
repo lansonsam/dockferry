@@ -46,6 +46,11 @@ export const containerProxyInputSchema = z.object({
 });
 export type ContainerProxyInput = z.infer<typeof containerProxyInputSchema>;
 
+export const dnsInjectResultSchema = z.object({
+  id: idSchema,
+});
+export type DnsInjectResult = z.infer<typeof dnsInjectResultSchema>;
+
 export const networkSchema = z.object({
   name: z.string(),
   status: z.enum(["ok", "missing", "drift"]),

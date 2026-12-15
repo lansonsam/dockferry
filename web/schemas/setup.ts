@@ -3,6 +3,7 @@ import { z } from "zod";
 export const setupStatusSchema = z.object({
   initialized: z.boolean(),
   hasPassword: z.boolean(),
+  setupAuthorized: z.boolean(),
   version: z.string(),
   panelOnly: z.boolean().optional(),
   features: z.array(z.string()).optional(),
@@ -54,21 +55,6 @@ export type SetupNetwork = z.infer<typeof setupNetworkSchema>;
 export const dnsPresetSchema = z.enum(["domestic_first", "foreign_first"]);
 export type DnsPreset = z.infer<typeof dnsPresetSchema>;
 
-export const setupCompleteSchema = z.object({
-  /** 重新运行向导时可留空，表示保持当前密码 */
-  password: z.string().nullable(),
-  network: setupNetworkSchema,
-  subscription: z.object({ name: z.string(), url: z.string() }).nullable(),
-  nodeLinks: z.string().nullable(),
-  dns: z.object({ preset: dnsPresetSchema, adblock: z.boolean(), fakeip: z.boolean() }),
-  containers: z.array(z.string()),
-});
-export type SetupComplete = z.infer<typeof setupCompleteSchema>;
+export const setupResultSchema = z.object({ ok: z.literal(true), initialized: z.boolean() });
 
-export const setupResultSchema = z.object({
-  ok: z.boolean(),
-  nodesAdded: z.number(),
-  containersJoined: z.number(),
-  snapshotId: z.string().nullable(),
-});
-export type SetupResult = z.infer<typeof setupResultSchema>;
+export const setupSubscriptionSchema = z.object({ id: z.string(), ok: z.literal(true), nodeCount: z.number().int().positive() });

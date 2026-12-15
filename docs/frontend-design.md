@@ -306,7 +306,7 @@ web/
 
 | 资源 | 接口 |
 |---|---|
-| 初始化 | `GET /setup/status` 用于路由和首屏功能列表。挂载向导后调用 `POST /setup/claim` 领取 HttpOnly Cookie，423 时显示“当前正在初始化，禁止访问”。`POST /setup/complete` 携带该 Cookie 提交密码与可选数据库，成功后签发会话。环境检查、创建网络及后续操作要求登录。 |
+| 初始化 | `GET /setup/status` 用于路由和首屏功能列表。挂载向导后调用 `POST /setup/claim` 领取 HttpOnly Cookie，423 时显示“当前正在初始化，禁止访问”。通过 `POST /setup/admin` 提交密码和可选数据库。仅面板模式直接完成。网关模式轮换向导凭证，仅允许访问初始化所需接口，重启或过期后须验证原密码。成功应用配置后，`POST /setup/complete` 携带当前 `snapshotId` 完成初始化并签发正式会话。 |
 | 认证 | `POST /auth/login`、`POST /auth/logout`、`GET /auth/me`、`GET/DELETE /auth/sessions` |
 | 概览 | `GET /overview`、`GET /egress-ip` |
 | 节点 | `GET/POST /nodes`、`PATCH/DELETE /nodes/:id`、`POST /nodes/import`、`POST /nodes/delay`（批量测速） |

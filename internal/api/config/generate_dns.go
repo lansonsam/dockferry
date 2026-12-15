@@ -259,6 +259,11 @@ func buildDNS(in Input, errs *[]string) map[string]any {
 	}
 
 	out := map[string]any{"servers": servers, "rules": rules, "final": final, "strategy": dg.Strategy}
+	// 短时抖动时先用过期缓存，后台更新；尊重用户关闭缓存的设置。
+	out["timeout"] = "5s"
+	if dg.CacheEnabled {
+		out["optimistic"] = map[string]any{"enabled": true, "timeout": "30s"}
+	}
 	if !dg.CacheEnabled {
 		out["disable_cache"] = true
 	} else if dg.CacheSize >= 1024 {

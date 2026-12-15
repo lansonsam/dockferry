@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 
 	"dockferry.local/core/internal/httpx"
@@ -23,6 +24,19 @@ import (
 type Kernel interface {
 	Running() bool
 	Traffic(ctx context.Context, fn func(singbox.TrafficTick)) error
+}
+
+// LiveProvider 是后台常驻采集器提供的实时缓冲与未刷盘增量视图。
+type LiveProvider interface {
+	RecentTicks(limit int) []TimedTick
+	SubscribeLive() (<-chan TimedTick, func())
+	PendingRows(dimension string, from, to int64) []store.TrafficRow
+}
+
+// HistoryReader 是可选接口：在同一把读锁内完成「读库 + 合并内存 pending」，
+// 与采集器刷盘（持写锁）互斥，避免刷盘窗口短暂漏计。未实现时退化为读库 + PendingRows。
+type HistoryReader interface {
+	ReadHistory(dimension string, from, to int64, load func() ([]store.TrafficRow, error)) ([]store.TrafficRow, error)
 }
 
 // Store 读历史汇总。
@@ -39,6 +53,7 @@ type Module struct {
 	ws     *httpx.WebSockets
 	kernel Kernel
 	store  Store
+	live   LiveProvider
 	done   <-chan struct{}
 	now    func() time.Time
 	loc    *time.Location
@@ -48,16 +63,39 @@ func New(ws *httpx.WebSockets, kernel Kernel, st Store, done <-chan struct{}) *M
 	return &Module{ws: ws, kernel: kernel, store: st, done: done, now: time.Now, loc: time.Local}
 }
 
+// SetLive 接入后台常驻采集器：/ws/traffic 建连先补发最近历史曲线，/traffic/history 实时叠加未刷盘增量。
+func (m *Module) SetLive(p LiveProvider) *Module {
+	m.live = p
+	return m
+}
+
 func (*Module) Name() string { return "traffic" }
 
 func (m *Module) Mount(r *httpx.Router) {
+	r.Handle("GET /api/v1/traffic/live", m.liveHistory)
 	r.Handle("GET /api/v1/traffic/history", m.history)
 	r.Handle("GET /ws/traffic", m.ws.Handler(m.stream))
 }
 
-// stream 把内核 /traffic 的每秒一行转发成 trafficTickSchema。
-// 内核未运行时握手直接 409；中途流中断以 1013 关闭（断流），不补 0 冒充零流量。
-// 读内核和写客户端分两个 goroutine，中间只留最新一帧：客户端写慢时丢旧帧，不堆积。
+// liveHistory 返回后台常驻采集器缓存的最近 N 秒实时速率，避免关闭或刷新网页后仪表盘图表归零。
+func (m *Module) liveHistory(w http.ResponseWriter, r *http.Request) {
+	window := 60
+	if raw := r.URL.Query().Get("window"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			window = min(n, liveRetention)
+		}
+	}
+	points := []TimedTick{}
+	if m.live != nil {
+		if hist := m.live.RecentTicks(window); len(hist) > 0 {
+			points = hist
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"points": points})
+}
+
+// stream 把内核 /traffic 的每秒一行转发成 trafficTickSchema（含服务端毫秒时间戳 t）。
+// 内核未运行时握手直接 409；若已接入后台常驻 LiveProvider，共享同一条内核流。
 func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
 	if !m.kernel.Running() {
 		httpx.WriteError(w, http.StatusConflict, "KERNEL_NOT_RUNNING", "内核未在运行，请先应用配置")
@@ -69,21 +107,53 @@ func (m *Module) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	if m.live != nil {
+		ch, unsub := m.live.SubscribeLive()
+		defer unsub()
+		heartbeat := time.NewTicker(httpx.WSHeartbeat)
+		defer heartbeat.Stop()
+		checkKernel := time.NewTicker(2 * time.Second)
+		defer checkKernel.Stop()
+		for {
+			select {
+			case <-conn.Gone():
+				return
+			case <-m.done:
+				conn.CloseWith(httpx.WSCloseShutdown, "shutdown")
+				return
+			case t := <-ch:
+				if err := conn.Send(TimedTick{T: t.T, Up: t.Up, Down: t.Down}); err != nil {
+					return
+				}
+			case <-checkKernel.C:
+				if !m.kernel.Running() {
+					conn.CloseWith(httpx.WSCloseKernelDown, "kernel unavailable")
+					return
+				}
+			case <-heartbeat.C:
+				if err := conn.Ping(); err != nil {
+					return
+				}
+			}
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
-	latest := make(chan singbox.TrafficTick, 1)
+	latest := make(chan TimedTick, 1)
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
 		_ = m.kernel.Traffic(ctx, func(t singbox.TrafficTick) {
+			frame := TimedTick{T: m.now().UnixMilli(), Up: t.Up, Down: t.Down}
 			select {
-			case latest <- t:
+			case latest <- frame:
 			default: // 上一帧还没发出去：丢掉旧的，换成最新的
 				select {
 				case <-latest:
 				default:
 				}
 				select {
-				case latest <- t:
+				case latest <- frame:
 				default:
 				}
 			}
@@ -153,7 +223,19 @@ func (m *Module) history(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "INVALID_GROUP_BY", "groupBy 只能是 container、node、outbound")
 		return
 	}
-	rows, err := m.store.TrafficHistory(r.Context(), groupBy, starts[0].UnixMilli(), end.UnixMilli())
+	from, to := starts[0].UnixMilli(), end.UnixMilli()
+	var rows []store.TrafficRow
+	var err error
+	if reader, ok := m.live.(HistoryReader); ok {
+		rows, err = reader.ReadHistory(groupBy, from, to, func() ([]store.TrafficRow, error) {
+			return m.store.TrafficHistory(r.Context(), groupBy, from, to)
+		})
+	} else {
+		rows, err = m.store.TrafficHistory(r.Context(), groupBy, from, to)
+		if err == nil && m.live != nil {
+			rows = append(rows, m.live.PendingRows(groupBy, from, to)...)
+		}
+	}
 	switch {
 	case errors.Is(err, store.ErrUnavailable):
 		httpx.WriteError(w, http.StatusServiceUnavailable, "NOT_INITIALIZED", "面板尚未完成初始化")

@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/netip"
@@ -83,13 +84,18 @@ type App struct {
 	logs    *logbuf.Buffer
 	bus     *eventbus.Bus
 	session *session.Store
-	db      *store.Manager
-	kernel  *singbox.Local
-	gateway *gateway.Service
-	router  *httpx.Router
-	ws      *httpx.WebSockets
-	handler http.Handler
-	mounted []httpx.Module
+	wizard  *setup.Module
+	// wizardMu 是向导的提交边界锁：向导写操作在读锁内全程执行，setup/complete 持写锁完成「校验 → 落盘 → 签发」。
+	wizardMu sync.RWMutex
+	db       *store.Manager
+	kernel   *singbox.Local
+	gateway  *gateway.Service
+	router   *httpx.Router
+	ws       *httpx.WebSockets
+	handler  http.Handler
+	mounted  []httpx.Module
+	// clientIPResolver 是 access 模块的客户端地址解析（可信代理），访问日志复用它记录真实客户端 IP。
+	clientIPResolver clientIPResolver
 
 	// 后台任务共享取消信号，数据库要等最后一次流量归档和网关、DNS 订阅退出后才能关闭。
 	ctx       context.Context
@@ -105,6 +111,7 @@ type App struct {
 // dependencies 只在组装时传入，避免不同面板共享可变的下载策略和采集周期。
 // 采集周期为零时由 traffic.NewCollector 统一提供默认值。
 type dependencies struct {
+	setupGateway  setup.Gateway
 	fetch         func(context.Context, string, netfetch.Options) (*netfetch.Result, error)
 	sample, flush time.Duration
 }
@@ -137,7 +144,7 @@ func newApp(cfg Config, deps dependencies) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 初始化顺序是：数据库迁移并保存 database.json → 写 admin.json。admin.json 是“初始化完成”的唯一标志。
+	// 初始化顺序是：数据库迁移并保存 database.json → 写 admin.json。admin.json 存在时保留数据库选择，网关向导是否已完成由凭据中的 setupPending 判断。
 	discarded := false
 	if sessions.Initialized() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -154,6 +161,11 @@ func newApp(cfg Config, deps dependencies) (*App, error) {
 		origin: origins, dataDir: cfg.DataDir, singbox: cfg.Singbox, start: time.Now(),
 		logs: logbuf.New(), bus: eventbus.New(), session: sessions, db: db,
 	}
+	if cfg.Singbox.LogSink == nil {
+		cfg.Singbox.LogSink = func(level, msg string) {
+			a.logs.Add(level, "sing-box", msg)
+		}
+	}
 	a.ctx, a.stop = context.WithCancel(context.Background())
 	a.kernel = singbox.NewLocal(cfg.Singbox)
 	a.dnsInbound = defaultDNSInbound(cfg.DNSInbound)
@@ -162,7 +174,11 @@ func newApp(cfg Config, deps dependencies) (*App, error) {
 			return db, nil
 		}
 		return nil, store.ErrUnavailable
-	}, a.kernel, a.bus, a.logs, gateway.Options{DNSPort: dnsPort(cfg)})
+	}, a.kernel, a.bus, a.logs, gateway.Options{
+		DNSPort:  dnsPort(cfg),
+		DNSReady: a.dnsReady,
+		DNSProbe: a.dnsProbe,
+	})
 	if err := a.gateway.Supported(); err != nil {
 		a.logs.Info("core", "面板服务已启动；容器分流不可用："+err.Error())
 	} else {
@@ -194,11 +210,21 @@ func (a *App) modules(deps dependencies, tokenAPI *tokens.Module, accessAPI *acc
 	configMod := config.New(configStore{a.db}, a.kernel, a.bus, a.logs).SetDNSInbound(a.dnsInbound)
 	rulesetsMod := rulesets.New(resources, a.bus, deps.fetch, a.kernel)
 	overviewMod := overview.New(buildinfo.Version, a.start, a.dynamicFeatures, gatewayOverview{a})
+	setupGateway := deps.setupGateway
+	if setupGateway == nil {
+		setupGateway = a.gateway
+	}
+	a.wizard = setup.New(buildinfo.Version, a.session, a.db, a.logs, setupGateway, a.kernel, portCheck{a}, a.origin.Secure(), overviewMod.Features)
+	a.wizard.CompletionGate = &a.wizardMu
+	subMod := subscriptions.New(resources, deps.fetch, a.bus)
+	subMod.WizardAllowed = a.wizard.AllowWizard
+	groupMod := groups.New(resources, a.bus, a.kernel)
+	groupMod.SelectionGate = configMod.SelectionGate()
 	return []httpx.Module{
 		// M1 面板
 		health.New(),
 		version.New(a.kernel),
-		setup.New(buildinfo.Version, a.session, a.db, a.logs, a.gateway, a.kernel, portCheck{a}, a.origin.Secure(), overviewMod.Features),
+		a.wizard,
 		auth.New(a.session, a.logs, a.bus),
 		overviewMod,
 		logs.New(a.ws, a.logs),
@@ -206,8 +232,8 @@ func (a *App) modules(deps dependencies, tokenAPI *tokens.Module, accessAPI *acc
 		settings.New(resources, a.bus),
 		egress.New(a.kernel),
 		nodes.New(resources, a.bus, a.kernel),
-		subscriptions.New(resources, deps.fetch, a.bus),
-		groups.New(resources, a.bus, a.kernel),
+		subMod,
+		groupMod,
 		rules.New(resources, a.bus),
 		rulesetsMod,
 		configMod,
@@ -225,7 +251,7 @@ func (a *App) modules(deps dependencies, tokenAPI *tokens.Module, accessAPI *acc
 		dnsquerylog.New(a.ws, a.dns),
 		// M5 监控
 		connections.New(a.ws, a.kernel, a.gateway, a.ctx.Done()),
-		traffic.New(a.ws, a.kernel, trafficStore{a.db}, a.ctx.Done()),
+		traffic.New(a.ws, a.kernel, trafficStore{a.db}, a.ctx.Done()).SetLive(a.traffic),
 		events.New(a.ws, a.bus, a.ctx.Done()),
 		// M6 运维
 		tokenAPI,
@@ -245,6 +271,10 @@ func (a *App) Close() {
 		a.db.Close()
 	})
 }
+
+// LogWriter 返回按行写入面板日志缓冲的 io.Writer，供入口挂载标准库 log 输出，
+// 让容器 stdout/stderr 里的启动与运行日志同步出现在面板总日志中。
+func (a *App) LogWriter(source string) io.Writer { return a.logs.LineWriter(source) }
 
 // Database 返回数据库状态（不含连接串），用于启动日志。
 func (a *App) Database() (store.Status, string) {

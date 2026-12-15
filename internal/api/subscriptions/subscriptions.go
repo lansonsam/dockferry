@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +28,7 @@ type Fetcher func(ctx context.Context, rawURL string, opts netfetch.Options) (*n
 
 // Store 是本模块需要的持久化能力。
 type Store interface {
+	ImportWizardSubscription(context.Context, store.NewSubscription, []store.NewNode, json.RawMessage) (store.Subscription, int64, error)
 	ListSubscriptions(ctx context.Context) ([]store.Subscription, error)
 	GetSubscription(ctx context.Context, id string) (store.Subscription, error)
 	SubscriptionHistory(ctx context.Context, id string, limit int) ([]store.SubHistoryEntry, error)
@@ -43,9 +45,11 @@ type Events interface {
 }
 
 type Module struct {
-	store  Store
-	fetch  Fetcher
-	events Events
+	WizardAllowed func(*http.Request) bool
+	wizardMu      sync.Mutex
+	store         Store
+	fetch         Fetcher
+	events        Events
 }
 
 func New(st Store, fetch Fetcher, events Events) *Module {
@@ -55,6 +59,7 @@ func New(st Store, fetch Fetcher, events Events) *Module {
 func (*Module) Name() string { return "subscriptions" }
 
 func (m *Module) Mount(r *httpx.Router) {
+	r.Handle("POST /api/v1/setup/subscription", m.wizardImport)
 	r.Handle("GET /api/v1/subscriptions", m.list)
 	r.Handle("POST /api/v1/subscriptions", m.create)
 	r.Handle("GET /api/v1/subscriptions/{id}", m.get)
@@ -359,4 +364,46 @@ func validateInput(raw []byte) (store.NewSubscription, error) {
 		Name: in.Name, URL: in.URL, Enabled: enabled, AutoUpdateHours: hours,
 		IncludeFilter: in.Include, ExcludeFilter: in.Exclude, RenameRules: in.RenameRules,
 	}, nil
+}
+
+// wizardImport 只允许本次初始化的租约修改向导创建的来源。先下载解析，再写入，失败重试无需浏览器保存 URL 或查询订阅列表。
+func (m *Module) wizardImport(w http.ResponseWriter, r *http.Request) {
+	httpx.ExtendDeadline(w, 2*time.Minute)
+	var body struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}
+	if !httpx.ReadJSONLimit(w, r, &body, 8192) {
+		return
+	}
+	raw, _ := json.Marshal(body)
+	in, err := validateInput(raw)
+	if err != nil {
+		httpx.WriteError(w, 400, "VALIDATION_FAILED", err.Error())
+		return
+	}
+	m.wizardMu.Lock()
+	defer m.wizardMu.Unlock()
+	if m.WizardAllowed == nil || !m.WizardAllowed(r) {
+		httpx.WriteError(w, 403, "SETUP_FORBIDDEN", "向导授权已失效")
+		return
+	}
+	ctx := r.Context()
+	result, err := m.fetch(ctx, in.URL, netfetch.Options{})
+	if err != nil {
+		httpx.WriteError(w, 502, "SUBSCRIPTION_FETCH_FAILED", "订阅下载失败，请确认地址或更换来源")
+		return
+	}
+	nodes, _, _ := parseSubscriptionNodes(result.Body, store.Subscription{Name: in.Name, URL: in.URL, Enabled: true})
+	if len(nodes) == 0 {
+		httpx.WriteError(w, 422, "SUBSCRIPTION_EMPTY", "订阅没有可用节点")
+		return
+	}
+	sub, rev, err := m.store.ImportWizardSubscription(ctx, in, nodes, parseUsage(result.Header.Get("subscription-userinfo")))
+	if err != nil {
+		httpx.WriteError(w, 409, "SUBSCRIPTION_IMPORT_FAILED", "未导入订阅，请检查来源和名称冲突")
+		return
+	}
+	m.draftChanged(rev)
+	httpx.WriteJSON(w, 200, map[string]any{"id": sub.ID, "ok": true, "nodeCount": sub.NodeCount})
 }

@@ -1,26 +1,30 @@
 "use client";
 
 import { useEffect } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Save } from "lucide-react";
+import { Cpu, Loader2, Save, Settings as SettingsIcon, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PageHeader, Section } from "@/components/common/page-header";
 import { Field, SwitchRow } from "@/components/common/field";
 import { OutboundSelect } from "@/components/common/outbound-select";
 import { ErrorState } from "@/components/common/empty-state";
-import { useSettings } from "@/hooks/queries";
+import { useFeatures, useGatewayAvailable, useSettings } from "@/hooks/queries";
 import { useDraftMutation } from "@/hooks/use-api";
 import { settingsApi } from "@/lib/api/system";
 import { qk } from "@/lib/query-keys";
 import { PROXY_MODE_LABEL } from "@/schemas/common";
 import { settingsSchema, type Settings } from "@/schemas/system";
+import { SecurityPage } from "./security-page";
+import { CorePage } from "./core-page";
 
-export function GeneralSettingsPage() {
+function GeneralSettingsForm() {
   const settings = useSettings();
   const form = useForm<Settings>({ resolver: zodResolver(settingsSchema) });
   useEffect(() => {
@@ -45,11 +49,12 @@ export function GeneralSettingsPage() {
 
   return (
     <form onSubmit={form.handleSubmit((v) => save.mutate(v))}>
-      <PageHeader
-        title="常规设置"
-        description="保存后进入草稿"
-        actions={<Button type="submit" size="sm" disabled={save.isPending || !form.formState.isDirty}>{save.isPending ? <Loader2 className="animate-spin" /> : <Save />} 保存为草稿</Button>}
-      />
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">修改后会进入草稿，应用配置后生效</p>
+        <Button type="submit" size="sm" disabled={save.isPending || !form.formState.isDirty}>
+          {save.isPending ? <Loader2 className="animate-spin" /> : <Save />} 保存为草稿
+        </Button>
+      </div>
       <div className="grid gap-5 lg:grid-cols-2">
         <Section title="代理模式">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -94,5 +99,72 @@ export function GeneralSettingsPage() {
         </Section>
       </div>
     </form>
+  );
+}
+
+export function GeneralSettingsPage() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const gateway = useGatewayAvailable();
+  const features = useFeatures();
+  const hasGeneral = gateway || features.has("settings");
+
+  const rawTab = params.get("tab");
+  const defaultTab = hasGeneral ? "general" : "security";
+  const tab =
+    rawTab === "security"
+      ? "security"
+      : rawTab === "core"
+        ? "core"
+        : rawTab === "general" && hasGeneral
+          ? "general"
+          : defaultTab;
+
+  const setTab = (next: string) => {
+    const sp = new URLSearchParams(params.toString());
+    if (next === "general") sp.delete("tab");
+    else sp.set("tab", next);
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="系统设置"
+        description={
+          tab === "security"
+            ? "登录密码、活跃会话与只读访问令牌"
+            : tab === "core"
+              ? "sing-box 版本、重启与在线升级"
+              : "代理模式、入站端口、流量嗅探与延迟测试设置"
+        }
+      />
+      <div className="mb-6">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList>
+            {hasGeneral && (
+              <TabsTrigger value="general" className="gap-1.5 px-3.5">
+                <SettingsIcon className="size-3.5" /> 常规设置
+              </TabsTrigger>
+            )}
+            <TabsTrigger value="security" className="gap-1.5 px-3.5">
+              <Shield className="size-3.5" /> 安全与访问
+            </TabsTrigger>
+            <TabsTrigger value="core" className="gap-1.5 px-3.5">
+              <Cpu className="size-3.5" /> 内核管理
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+      {tab === "security" ? (
+        <SecurityPage embedded />
+      ) : tab === "core" ? (
+        <CorePage embedded />
+      ) : (
+        <GeneralSettingsForm />
+      )}
+    </>
   );
 }

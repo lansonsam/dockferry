@@ -118,8 +118,13 @@ func ProbeServer(ctx context.Context, typ, address string, dial Dialer, proxied 
 		d := &net.Dialer{Timeout: 5 * time.Second}
 		dial = d.DialContext
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
+	// 外部传入的 ctx 已经带了期限（例如 10 秒的测速选项）时尊重它，不被内部默认值截短；
+	// 只有没有期限时才使用默认 8 秒上限。
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+	}
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
 	q.RecursionDesired = true

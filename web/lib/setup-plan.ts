@@ -1,8 +1,11 @@
+import { missingDirectRules } from "@/lib/setup-rules";
+import { AUTO_EXCLUDE, matchedNodes } from "@/schemas/group";
 // 初始化向导最后一步：把向导里收集的选择落成一份能直接用的配置。
-// 管理员在「密码」步骤已经创建（并登录），这里全部调用面板的普通接口，和用户在各页面手动操作走同一套校验。
+// 管理员在「密码」步骤已经创建（仅持向导凭证），这里全部调用面板的普通接口，和用户在各页面手动操作走同一套校验。
 // 每一步如实报告结果：失败的步骤标成 error 并停止（应用配置之前的失败不会去应用半成品），
 // 可选的附加项（广告过滤规则下载等）失败只记 warn。重新运行向导时已有的同名对象会保留，不重复创建。
 
+import { setupApi } from "@/lib/api/setup";
 import { containersApi } from "@/lib/api/containers";
 import { dnsApi, dnsFiltersApi, dnsRulesApi, dnsServersApi } from "@/lib/api/dns";
 import { groupsApi, nodesApi, rulesApi, rulesetsApi, subscriptionsApi } from "@/lib/api/proxies";
@@ -33,14 +36,24 @@ export type SetupOutcome = {
 
 const ADGUARD_FILTER = "https://filters.adtidy.org/extension/chromium/filters/15.txt";
 const TEST_URL = "https://www.gstatic.com/generate_204";
-const PRIVATE_CIDRS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16"];
-
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** 依次执行向导计划；onUpdate 在每一步状态变化时回调（用于界面显示进度）。 */
-export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) => void): Promise<SetupOutcome> {
+/** 依次执行向导计划；onUpdate 在每一步状态变化时回调（用于界面显示进度）。
+ * resume.createdSubscriptionId 是上一次已创建但刷新失败的订阅 ID（非敏感）；重试直接刷新它，
+ * 不重复创建同名订阅。会话存储里只记 ID，不记订阅地址。 */
+export async function runSetup(
+  plan: SetupPlan,
+  onUpdate: (steps: StepReport[]) => void,
+  resume?: {
+    initialized?: boolean;
+    imported?: number;
+    onImport: (count: number) => void;
+    createdSubscriptionId?: string;
+    onSubscriptionCreated?: (id: string) => void;
+  },
+): Promise<SetupOutcome> {
   const steps: StepReport[] = [];
   const out: SetupOutcome = { ok: false, steps, nodesAdded: 0, containersJoined: 0, snapshotId: null };
   const report = (key: string, label: string, status: StepStatus, detail = "") => {
@@ -64,13 +77,24 @@ export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) 
   };
 
   // 1. 订阅 / 分享链接
-  if (plan.subscription) {
+  if (resume?.imported !== undefined) {
+    out.nodesAdded = resume.imported;
+    report("source", "订阅 / 节点", "skipped", `已导入 ${resume.imported} 个节点`);
+  } else if (plan.subscription) {
     const sub = plan.subscription;
     const ok = await run("source", "导入订阅", async () => {
-      const created = await subscriptionsApi.create({
-        name: sub.name, url: sub.url, enabled: true, autoUpdateHours: 24, include: "", exclude: "", renameRules: "",
-      });
-      const refreshed = await subscriptionsApi.refresh(created.id);
+      if (!resume?.initialized) {
+        const result = await setupApi.importSubscription(sub);
+        out.nodesAdded = result.nodeCount;
+        return { detail: "导入 " + result.nodeCount + " 个节点" };
+      }
+      // 已登录用户重新运行向导时仍使用普通订阅权限。
+      const input = { ...sub, enabled: true, autoUpdateHours: 24, include: "", exclude: "", renameRules: "" };
+      const { id } = resume.createdSubscriptionId
+        ? await subscriptionsApi.update(resume.createdSubscriptionId, input)
+        : await subscriptionsApi.create(input);
+      resume.onSubscriptionCreated?.(id);
+      const refreshed = await subscriptionsApi.refresh(id);
       // 刷新失败时接口仍返回订阅本体（节点数据不动），失败原因在最新一条历史里——如实报失败，不能写成「导入 0 个」。
       const latest = refreshed.history[0];
       if (latest && !latest.ok) throw new Error(latest.message || "订阅刷新失败");
@@ -94,29 +118,34 @@ export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) 
     report("source", "订阅 / 节点", "skipped", "已跳过，稍后在「节点」页添加");
   }
 
+  if (out.nodesAdded > 0) resume?.onImport(out.nodesAdded);
   let hasNodes = false;
   // 2. 策略组：有节点时「节点选择」= 自动选择 + 直连 + 全部节点；没有节点时只有直连，配置仍可应用。
   if (
     !(await run("groups", "创建策略组", async () => {
-      hasNodes = (await nodesApi.list()).some((n) => n.enabled);
+      const nodes = await nodesApi.list();
+      hasNodes = nodes.some((n) => n.enabled);
+      const auto = { type: "urltest" as const, members: [], filter: ".*", excludeFilter: AUTO_EXCLUDE };
+      const candidates = matchedNodes(auto, nodes);
       const existing = new Set((await groupsApi.list()).map((g) => g.tag));
       const made: string[] = [];
-      if (hasNodes && !existing.has(AUTO_GROUP)) {
-        await groupsApi.create({ tag: AUTO_GROUP, type: "urltest", members: [], filter: ".*", testUrl: TEST_URL, intervalSec: 300, toleranceMs: 50 });
+      if (candidates.length && !existing.has(AUTO_GROUP)) {
+        await groupsApi.create({ tag: AUTO_GROUP, ...auto, testUrl: TEST_URL, intervalSec: 600, toleranceMs: 120 });
         made.push(AUTO_GROUP);
       }
       if (!existing.has(MAIN_GROUP)) {
         await groupsApi.create({
           tag: MAIN_GROUP,
           type: "selector",
-          members: hasNodes ? [AUTO_GROUP, "direct"] : ["direct"],
+          members: candidates.length || existing.has(AUTO_GROUP) ? [AUTO_GROUP, "direct"] : ["direct"],
           filter: hasNodes ? ".*" : "",
           testUrl: TEST_URL,
-          intervalSec: 300,
-          toleranceMs: 50,
+          intervalSec: 600,
+          toleranceMs: 120,
         });
         made.push(MAIN_GROUP);
       }
+      if (hasNodes && !candidates.length && !existing.has(AUTO_GROUP)) return { status: "warn", detail: "无符合默认条件的节点，使用直连，请在策略组中手动选择" };
       return made.length ? { detail: made.join("、") } : { status: "skipped", detail: "已存在，保持不变" };
     }))
   )
@@ -127,6 +156,8 @@ export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) 
   const needSets = ["geosite-cn", "geoip-cn", "geosite-geolocation-!cn"];
 
   // 3. 规则集 + 路由规则：内网和 Tailscale 直连、国内直连，其余走「节点选择」（route.final）。
+  // 规则按「特征」逐条比对：只补建缺失的向导默认规则，完整保留用户已有自定义规则；
+  // 不能因为列表非空就跳过整组（上次可能在第一条规则成功后中断）。
   if (
     !(await run("rules", "分流规则", async () => {
       const have = new Set((await rulesetsApi.list()).map((r) => r.tag));
@@ -136,12 +167,16 @@ export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) 
         if (!url) throw new Error(`缺少内置规则集 ${tag}`);
         await rulesetsApi.create({ tag, url, format: "binary", updateIntervalHours: 24, detour });
       }
-      if ((await rulesApi.list()).length > 0) return { status: "skipped", detail: "已有路由规则，保持不变" };
       const base = { logicalMode: "and" as const, conditions: [], invert: false, enabled: true };
-      await rulesApi.create({ ...base, type: "ip_cidr", values: PRIVATE_CIDRS, outbound: "direct", note: "内网与 Tailscale 直连" });
-      await rulesApi.create({ ...base, type: "geosite", values: ["cn"], outbound: "direct", note: "国内域名直连" });
-      await rulesApi.create({ ...base, type: "geoip", values: ["cn"], outbound: "direct", note: "国内 IP 直连" });
-      return { detail: "内网 / 国内直连，其余走「节点选择」" };
+      const existing = await rulesApi.list();
+      const made: string[] = [];
+      for (const w of missingDirectRules(existing)) {
+        await rulesApi.create({ ...base, type: w.type, values: w.values, outbound: "direct", note: w.note });
+        made.push(w.note);
+      }
+      return made.length
+        ? { detail: made.join("、") }
+        : { status: "skipped", detail: "已有路由规则，保持不变" };
     }))
   )
     return out;
@@ -186,7 +221,7 @@ export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) 
     }
   }
 
-  // 4. DNS：阿里（国内）+ Cloudflare（国外，经代理）+ 223.5.5.5 作为 Bootstrap；按预设决定默认上游和分流。
+  // 4. DNS：阿里（国内）+ Cloudflare（国外，独立直连）+ 223.5.5.5 作为 Bootstrap；按预设决定默认上游和分流。
   const domestic = plan.dns.preset === "domestic_first";
   if (
     !(await run("dns", "DNS 预设", async () => {
@@ -197,7 +232,7 @@ export async function runSetup(plan: SetupPlan, onUpdate: (steps: StepReport[]) 
       };
       await add("alidns-ip", "udp", "bootstrap", "223.5.5.5", "direct");
       await add("alidns", "doh", "domestic", "https://dns.alidns.com/dns-query", "direct");
-      await add("cloudflare", "doh", "foreign", "https://cloudflare-dns.com/dns-query", hasNodes ? MAIN_GROUP : "direct");
+      await add("cloudflare", "doh", "foreign", "https://cloudflare-dns.com/dns-query", "direct");
       if ((await dnsRulesApi.list()).length === 0) {
         await dnsRulesApi.create(
           domestic

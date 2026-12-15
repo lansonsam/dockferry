@@ -1,11 +1,13 @@
 package config
 
 import (
+	"crypto/sha256"
+	"dockferry.local/core/internal/groupfilter"
 	"encoding/json"
 	"fmt"
 	"net"
-	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,13 +35,21 @@ func Generate(in Input) (pretty, compact []byte, errs []string) {
 	fetchInbound, fetchRules := buildFetch(in)
 	if fetchInbound != nil {
 		inbounds = append(inbounds, fetchInbound)
-		// 插在 sniff / hijack-dns 之后、模式兜底和用户规则之前：下载流量只按 auth_user 走指定出站。
+		// 插在协议和私网保护规则之后、模式兜底和用户规则之前：下载流量只按 auth_user 走指定出站。
 		rules := route["rules"].([]any)
-		head := min(2, len(rules))
+		head := min(4, len(rules))
 		merged := append(append(append([]any{}, rules[:head]...), fetchRules...), rules[head:]...)
 		route["rules"] = merged
 	}
 
+	// 1.14 缓存自动记录 selector。面板显式切换后换命名空间，避免旧选择覆盖新的 default。
+	choices := map[string][]string{}
+	for _, g := range in.Groups {
+		if strOr(g, "type", "") == "selector" {
+			choices[strOr(g, "tag", "")] = []string{strOr(g, "selected", ""), strOr(g, "selection_epoch", "")}
+		}
+	}
+	key, _ := json.Marshal(choices)
 	cfg := map[string]any{
 		"log":       map[string]any{"level": generalFrom(in.General).LogLevel, "timestamp": true},
 		"dns":       dnsSection,
@@ -47,12 +57,13 @@ func Generate(in Input) (pretty, compact []byte, errs []string) {
 		"outbounds": outbounds,
 		"route":     route,
 		"experimental": map[string]any{
-			"clash_api": map[string]any{"external_controller": in.ClashAPI},
+			"cache_file": map[string]any{"enabled": true, "path": "dockferry.db", "cache_id": fmt.Sprintf("df-%x", sha256.Sum256(key))},
+			"clash_api":  map[string]any{"external_controller": in.ClashAPI},
 		},
 	}
 	// sing-box 1.12 起出站拨号必须有域名解析器（1.14 缺省直接拒绝启动）。
 	// 节点地址的解析不能走代理（解析代理服务器自己会绕成环），取第一个直连上游，没有就用系统解析器。
-	route["default_domain_resolver"] = directResolverTag(in.DNSServers)
+	route["default_domain_resolver"] = bootstrapTag(in.DNSServers)
 
 	// override 深合并（对齐 mock deepMerge：对象递归合并，其余覆盖）。
 	if in.Override.Enabled && strings.TrimSpace(in.Override.JSON) != "" {
@@ -156,28 +167,11 @@ func buildInbounds(in Input) []any {
 // groupMembers 解析一个策略组的最终成员列表：显式成员 + filter 正则命中的启用节点，
 // 去重并保持顺序（对齐 mock groupMembers）。显式成员里悬空的引用交给调用方校验。
 func groupMembers(in Input, gr Row, nodeNames map[string]bool) (members []string, invalid bool) {
-	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			members = append(members, name)
-		}
+	names := []string{}
+	for _, n := range enabledNodes(in) {
+		names = append(names, strOr(n, "name", ""))
 	}
-	for _, m := range strSlice(jarr(gr["members"])) {
-		add(m)
-	}
-	filter := strOr(gr, "filter", "")
-	if filter != "" {
-		// mock 用 JS 正则加 "i" 修饰；非法正则同样忽略（对齐 mock 行为）。
-		if re, err := regexp.Compile("(?i)" + filter); err == nil {
-			for _, n := range enabledNodes(in) {
-				if re.MatchString(strOr(n, "name", "")) {
-					add(strOr(n, "name", ""))
-				}
-			}
-		}
-	}
-	return members, invalid
+	return groupfilter.Members(strOr(gr, "type", ""), strOr(gr, "filter", ""), strOr(gr, "exclude_filter", ""), strSlice(jarr(gr["members"])), names), false
 }
 
 func enabledNodes(in Input) []Row {
@@ -249,10 +243,13 @@ func buildOutbounds(in Input) ([]any, []string) {
 				valid = append(valid, m)
 			}
 		}
+		if len(valid) == 0 {
+			errs = append(errs, fmt.Sprintf("策略组「%s」没有可用成员，请调整匹配或排除条件", tag))
+		}
 		common := map[string]any{"tag": tag, "outbounds": valid}
 		switch strOr(gr, "type", "") {
 		case "selector":
-			if sel, ok := gr["selected"].(string); ok && sel != "" {
+			if sel, ok := gr["selected"].(string); ok && sel != "" && slices.Contains(valid, sel) {
 				common["default"] = sel
 			}
 			common["type"] = "selector"
@@ -260,18 +257,26 @@ func buildOutbounds(in Input) ([]any, []string) {
 			// M2 用 urltest 近似负载均衡语义（mock 同样如此；tolerance 9999 表示不淘汰）。
 			common["type"] = "urltest"
 			common["url"] = strOr(gr, "test_url", "")
-			common["interval"] = strconv.Itoa(intOr(gr, "interval_sec", 300)) + "s"
+			common["interval"] = strconv.Itoa(intOr(gr, "interval_sec", 600)) + "s"
 			common["tolerance"] = 9999
 		default: // urltest / fallback 在 sing-box 里都是 urltest 出站族
 			common["type"] = "urltest"
 			common["url"] = strOr(gr, "test_url", "")
-			common["interval"] = strconv.Itoa(intOr(gr, "interval_sec", 300)) + "s"
-			common["tolerance"] = intOr(gr, "tolerance_ms", 50)
+			common["interval"] = strconv.Itoa(intOr(gr, "interval_sec", 600)) + "s"
+			common["tolerance"] = intOr(gr, "tolerance_ms", 120)
+		}
+		if common["type"] == "urltest" && intOr(gr, "interval_sec", 600) > 1800 {
+			// 测速间隔不能超过内核的空闲超时。
+			common["idle_timeout"] = common["interval"]
 		}
 		outbounds = append(outbounds, common)
 	}
 	for _, n := range enabledNodes(in) {
-		outbounds = append(outbounds, nodeOutbound(n))
+		node := nodeOutbound(n)
+		if host := strOr(n, "server", ""); host != "" && net.ParseIP(host) == nil {
+			node["domain_resolver"] = bootstrapTag(in.DNSServers)
+		}
+		outbounds = append(outbounds, node)
 	}
 	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
 	return outbounds, dedupe(errs)
@@ -536,30 +541,15 @@ func buildRoute(in Input, errs *[]string) map[string]any {
 		sniffRule(g),
 		map[string]any{"protocol": "dns", "action": "hijack-dns"},
 	}
+	// 任何模式均先保护局域网及共享地址段，避免被全局或容器默认代理截获。
+	rules = append(rules, map[string]any{"ip_is_private": true, "action": "route", "outbound": "direct"},
+		map[string]any{"ip_cidr": []string{"100.64.0.0/10", "169.254.0.0/16", "fe80::/10"}, "action": "route", "outbound": "direct"})
 	switch g.Mode {
 	case "direct":
 		rules = append(rules, map[string]any{"action": "route", "outbound": "direct"})
 	case "global":
 		rules = append(rules, map[string]any{"action": "route", "outbound": "节点选择"})
 	default: // rule
-		// 容器指定出站（容器页设置）优先于路由规则：按容器在代理网络里的固定地址匹配来源。
-		// 全局 / 直连模式与 mock 一致，整体覆盖，不看容器设置。
-		for _, c := range in.Containers {
-			outbound := strOr(c, "outbound", "rule")
-			ip := strOr(c, "ip", "")
-			if !boolOr(c, "proxied", false) || ip == "" || outbound == "rule" || outbound == "" {
-				continue
-			}
-			if !validOutbound(outbound) {
-				*errs = append(*errs, fmt.Sprintf("容器「%s」的出站「%s」不存在（规则被跳过）", strOr(c, "name", ""), outbound))
-				continue
-			}
-			rule := map[string]any{"source_ip_cidr": []string{ip + "/32"}, "action": "route", "outbound": outbound}
-			if outbound == "block" {
-				rule = map[string]any{"source_ip_cidr": []string{ip + "/32"}, "action": "reject"}
-			}
-			rules = append(rules, rule)
-		}
 		for _, r := range in.Rules {
 			if !boolOr(r, "enabled", true) {
 				continue
@@ -576,6 +566,24 @@ func buildRoute(in Input, errs *[]string) map[string]any {
 			}
 			rules = append(rules, rule)
 		}
+		// 分流规则未命中时，按来源地址使用容器指定的默认出站。
+		for _, c := range in.Containers {
+			outbound := strOr(c, "outbound", "rule")
+			ip := strOr(c, "ip", "")
+			if !boolOr(c, "proxied", false) || ip == "" || outbound == "rule" || outbound == "" {
+				continue
+			}
+			if !validOutbound(outbound) {
+				*errs = append(*errs, fmt.Sprintf("容器「%s」的出站「%s」不存在（规则被跳过）", strOr(c, "name", ""), outbound))
+				continue
+			}
+			rule := map[string]any{"source_ip_cidr": []string{ip + "/32"}, "action": "route", "outbound": outbound}
+			if outbound == "block" {
+				rule = map[string]any{"source_ip_cidr": []string{ip + "/32"}, "action": "reject"}
+			}
+			rules = append(rules, rule)
+		}
+
 	}
 	if !groupOK["节点选择"] {
 		*errs = append(*errs, "缺少名为「节点选择」的策略组（路由 final 和全局模式的默认出站指向它）")

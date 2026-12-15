@@ -70,7 +70,7 @@ function CustomListsInner({ data }: { data: DnsConfig | undefined }) {
   );
 }
 
-export function DnsFiltersPage() {
+export function DnsFiltersPage({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const filters = useQuery({ queryKey: qk.dns.filters(), queryFn: dnsFiltersApi.list });
   const stats = useQuery({ queryKey: qk.dns.stats(), queryFn: dnsApi.stats, refetchInterval: 10_000 });
@@ -103,7 +103,14 @@ export function DnsFiltersPage() {
 
   return (
     <>
-      <PageHeader title="广告过滤" description="AdGuard / hosts 格式的过滤列表" actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加列表</Button>} />
+      {!embedded ? (
+        <PageHeader title="广告过滤" description="AdGuard / hosts 格式的过滤列表" actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加列表</Button>} />
+      ) : (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">AdGuard / hosts 格式的过滤列表与自定义拦截/白名单</p>
+          <Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加列表</Button>
+        </div>
+      )}
       <div className="mb-8 grid gap-5 sm:grid-cols-3">
         <StatCard label="生效规则数" value={formatNumber(total)} />
         <StatCard label="今日拦截" value={stats.data ? formatNumber(stats.data.blockedToday) : "—"} />

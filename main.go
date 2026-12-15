@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -28,7 +29,7 @@ func run() error {
 	addr, origin, dataDir, dev := cfg.Addr, cfg.Origin, cfg.DataDir, cfg.Dev
 	a, err := app.New(app.Config{
 		Origin: origin, DataDir: dataDir, Dev: dev, TrustedProxies: cfg.TrustedProxies,
-		Singbox:         singbox.Options{Binary: cfg.Singbox, ClashAPI: cfg.ClashAPI},
+		Singbox:         singbox.Options{Binary: cfg.Singbox, ClashAPI: cfg.ClashAPI, MirrorStderr: true},
 		AutoStartKernel: true,
 		DNSListen:       cfg.DNSListen, DNSInbound: cfg.DNSInbound,
 	})
@@ -37,6 +38,9 @@ func run() error {
 	}
 	// 先让 HTTP 请求收尾，再释放它们依赖的数据库。监听失败也要清理后台任务。
 	defer a.Close()
+	// 标准库 log 同时输出到 stderr（docker logs）和面板总日志，避免镜像里有日志但面板总日志看不到。
+	log.SetOutput(io.MultiWriter(os.Stderr, a.LogWriter("core")))
+	defer log.SetOutput(os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv := &http.Server{

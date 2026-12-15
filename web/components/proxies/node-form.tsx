@@ -11,7 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Field } from "@/components/common/field";
 import { FormSection } from "@/components/common/page-header";
-import { CountryFlag } from "@/components/common/country-flag";
+import { RegionPicker } from "@/components/common/country-flag";
+import { ProtocolIcon } from "@/components/common/protocol-badge";
 import {
   defaultNodeInput,
   nodeInputSchema,
@@ -20,7 +21,6 @@ import {
   PROTOCOL_FIELDS,
   PROTOCOL_LABEL,
   PROTOCOLS,
-  REGIONS,
   type Node,
   type NodeInput,
   type OptionalNodeSecret,
@@ -101,10 +101,11 @@ export function NodeForm({
                   type="button"
                   onClick={() => switchProtocol(p)}
                   className={cn(
-                    "rounded-md border px-3 py-1.5 text-sm transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm transition-colors",
                     protocol === p ? "border-foreground bg-foreground text-background" : "text-muted-foreground hover:bg-accent hover:text-foreground",
                   )}
                 >
+                  <ProtocolIcon protocol={p} className={protocol === p ? "text-background" : undefined} />
                   {PROTOCOL_LABEL[p]}
                 </button>
               ))}
@@ -127,19 +128,7 @@ export function NodeForm({
                   control={form.control}
                   name="region"
                   render={({ field }) => (
-                    <Select value={field.value || "none"} onValueChange={(v) => field.onChange(v === "none" ? "" : v)}>
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none"><CountryFlag code="" /> 未知</SelectItem>
-                        {Object.entries(REGIONS).map(([code, r]) => (
-                          <SelectItem key={code} value={code}>
-                            <CountryFlag code={code} /> {r.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <RegionPicker value={field.value ?? ""} onChange={field.onChange} />
                   )}
                 />
               </Field>

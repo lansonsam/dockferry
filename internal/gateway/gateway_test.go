@@ -114,7 +114,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.connects++
 		ip := body.EndpointConfig.IPAMConfig.IPv4Address
-		c.nets[name] = docker.Endpoint{IPAddress: ip, GwPriority: body.EndpointConfig.GwPriority, IPAMConfig: &docker.EndpointIPAM{IPv4Address: ip}}
+		c.nets[name] = docker.Endpoint{NetworkID: f.networks[name].ID, IPAddress: ip, GwPriority: body.EndpointConfig.GwPriority, IPAMConfig: &docker.EndpointIPAM{IPv4Address: ip}}
 	case strings.HasPrefix(p, "/networks/") && strings.HasSuffix(p, "/disconnect"):
 		name := strings.TrimSuffix(strings.TrimPrefix(p, "/networks/"), "/disconnect")
 		var body struct{ Container string }
@@ -467,5 +467,29 @@ func TestMaskEnvAndCheck(t *testing.T) {
 	}
 	if err := s.Supported(); kind(err) != ErrUnsupported {
 		t.Fatal("非 Linux 应不支持")
+	}
+}
+
+func TestConcurrentAddressReservation(t *testing.T) {
+	s, d, _, _ := newTestService(t)
+	cfg := DefaultNetwork()
+	if _, err := s.UpdateNetwork(t.Context(), NetworkInput{Driver: "bridge", Subnet: cfg.Subnet, Gateway: cfg.Gateway, GwPriority: 100}); err != nil {
+		t.Fatal(err)
+	}
+	d.add("a", "alpha")
+	d.add("b", "beta")
+	out := make(chan string, 2)
+	for _, id := range []string{"a", "b"} {
+		go func() {
+			v, _, err := s.SetProxy(t.Context(), id, true, "rule")
+			if err != nil {
+				t.Error(err)
+			}
+			out <- v.IP
+		}()
+	}
+	a, b := <-out, <-out
+	if a == b || a == "" || b == "" || len(s.reserved) > 0 {
+		t.Fatal("地址预留失效", a, b)
 	}
 }

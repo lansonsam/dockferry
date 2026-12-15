@@ -1,7 +1,9 @@
 "use client";
 
+import { useSpeed } from "@/components/common/speed-progress";
+
 import Link from "next/link";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, MoreHorizontal, RefreshCw, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,7 +20,6 @@ import { useNodes, useOverview } from "@/hooks/queries";
 import { useActionMutation } from "@/hooks/use-api";
 import { useTrafficStream } from "@/lib/ws/channels";
 import { configApi, overviewApi } from "@/lib/api/system";
-import { nodesApi } from "@/lib/api/proxies";
 import { qk } from "@/lib/query-keys";
 import { PROXY_MODE_LABEL, type ProxyMode } from "@/schemas/common";
 import { formatBytes, formatDuration, formatNumber, formatPercent, formatSpeed } from "@/lib/utils";
@@ -82,21 +83,34 @@ export function Dashboard() {
   return <GatewayDashboard overview={data} />;
 }
 
+/** 每秒更新一次的「当前时间」，用于判断实时速率点是否已陈旧（不在 render 里调用 Date.now）。 */
+function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return now;
+}
+
 function GatewayDashboard({ overview: o }: { overview: Overview }) {
   const qc = useQueryClient();
   const { data: nodes } = useNodes();
-  const points = useTrafficStream(60);
+  const [liveWindow, setLiveWindow] = useState<60 | 300>(60);
+  const { points, receivedAt } = useTrafficStream(liveWindow);
+  // 实时速率只取「当前仍新鲜」的点：内核停止 / 断流后不再把陈旧历史点显示为当前实时速率。
+  // 以最后一次新帧接收时间与当前时间比较（10 秒窗口），过期时显示 0 并标注停滞。
+  const now = useNow();
   const last = points[points.length - 1];
+  const stale = !last || now - receivedAt > 10_000;
+  const current = stale ? { up: 0, down: 0 } : last;
   const regionByName = useMemo(() => new Map((nodes ?? []).map((n) => [n.name, n.region])), [nodes]);
 
   const setMode = useActionMutation((mode: ProxyMode) => overviewApi.setMode(mode), {
     invalidate: [qk.overview(), qk.settings(), qk.egress()],
     success: (_, m) => `已切换到${PROXY_MODE_LABEL[m]}模式`,
   });
-  const speedTest = useActionMutation(() => nodesApi.delay((nodes ?? []).filter((n) => n.enabled).map((n) => n.id)), {
-    invalidate: [qk.nodes.all],
-    success: (r) => `测速完成：${r.filter((x) => x.latency !== null && x.latency > 0).length}/${r.length} 个节点可用`,
-  });
+  const { test, progress } = useSpeed();
   const reload = useActionMutation(
     async () => {
       const p = await configApi.pending();
@@ -108,7 +122,7 @@ function GatewayDashboard({ overview: o }: { overview: Overview }) {
   );
 
   const maxOf = (arr: { bytes?: number; count?: number }[]) => Math.max(1, ...arr.map((x) => x.bytes ?? x.count ?? 0));
-  const busy = speedTest.isPending || reload.isPending;
+  const busy = progress?.phase === "running" || reload.isPending;
 
   return (
     <>
@@ -131,7 +145,7 @@ function GatewayDashboard({ overview: o }: { overview: Overview }) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => reload.mutate(undefined)}><RefreshCw /> 重载配置</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => speedTest.mutate(undefined)} disabled={!nodes}><Zap /> 批量测速</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void test((nodes ?? []).filter((n) => n.enabled).map((n) => n.id))} disabled={!nodes}><Zap /> 批量测速</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -142,7 +156,7 @@ function GatewayDashboard({ overview: o }: { overview: Overview }) {
       <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
         {o ? (
           <>
-            <StatCard label="下载速率" value={<Mono className="text-[1em]">{formatSpeed(last.down)}</Mono>} hint={<>上传 {formatSpeed(last.up)}</>} />
+            <StatCard label="下载速率" value={<Mono className="text-[1em]">{formatSpeed(current.down)}</Mono>} hint={stale ? "实时数据已停滞（内核未运行或已断流）" : <>上传 {formatSpeed(current.up)}</>} />
             <StatCard label="活跃连接" value={formatNumber(o.activeConnections)} />
             <StatCard
               label="走代理的容器"
@@ -165,9 +179,19 @@ function GatewayDashboard({ overview: o }: { overview: Overview }) {
         className="mt-5"
         title="实时速率"
         actions={
-          <div className="flex items-center gap-5 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
             <span className="flex items-center gap-2"><span className="w-4 border-t-2 border-chart-down" /> 下载</span>
             <span className="flex items-center gap-2"><span className="w-4 border-t-2 border-dashed border-chart-up" /> 上传</span>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={String(liveWindow)}
+              onValueChange={(v) => v && setLiveWindow(Number(v) as 60 | 300)}
+            >
+              <ToggleGroupItem value="60" className="h-7 px-2.5 text-xs">1 分钟</ToggleGroupItem>
+              <ToggleGroupItem value="300" className="h-7 px-2.5 text-xs">5 分钟</ToggleGroupItem>
+            </ToggleGroup>
           </div>
         }
       >

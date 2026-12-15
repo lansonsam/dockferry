@@ -226,3 +226,20 @@ func (m *Manager) Info(ctx context.Context) Info {
 	info.Healthy, info.ServerVersion = true, ver
 	return info
 }
+
+// SetupReady 只接受当前成功应用、且没有遗留草稿的配置修订。
+// 同时核对最近一条 apply_jobs：必须是 succeeded 且 to_revision 等于目标修订——
+// 后续的 degraded / failed / 进行中任务都不能被「历史上某次成功」掩盖，否则回滚失败导致降级后
+// 仍可用旧修订完成初始化。
+func (m *Manager) SetupReady(ctx context.Context, snapshot string) (bool, error) {
+	db := m.DB()
+	if db == nil {
+		return false, ErrUnavailable
+	}
+	var count int
+	err := db.QueryRowContext(ctx, db.Rebind(`SELECT COUNT(*) FROM draft_state d JOIN config_revisions c ON c.id = d.base_revision
+ WHERE d.id = 1 AND c.id = ? AND NOT EXISTS (SELECT 1 FROM draft_changes)
+ AND EXISTS (SELECT 1 FROM apply_jobs j WHERE j.id = (SELECT MAX(id) FROM apply_jobs)
+   AND j.status = 'succeeded' AND j.to_revision = c.id)`), snapshot).Scan(&count)
+	return count == 1, err
+}

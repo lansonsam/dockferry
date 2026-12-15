@@ -1,17 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Controller, useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { toast } from "sonner";
-import { ArrowRight, FlaskConical, Loader2, Pencil, Plus, Signpost, Trash2, X } from "lucide-react";
+import { ArrowRight, FlaskConical, ListOrdered, Loader2, Pencil, Plus, Signpost, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageHeader, Section } from "@/components/common/page-header";
@@ -28,6 +30,7 @@ import { qk } from "@/lib/query-keys";
 import { linesToArray } from "@/schemas/common";
 import { RULE_TYPE_LABEL, RULE_TYPES, type MatchType, type Rule, type RuleInput, type RuleTestResult } from "@/schemas/rule";
 import { cn, formatNumber } from "@/lib/utils";
+import { RulesetsPage } from "./rulesets-page";
 
 const MATCH_TYPES = RULE_TYPES.filter((t): t is MatchType => t !== "logical");
 const PLACEHOLDER: Record<MatchType, string> = {
@@ -295,8 +298,21 @@ function RuleTester({ onHighlight }: { onHighlight: (id: string | null) => void 
 }
 
 export function RulesPage() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const tab = params.get("tab") === "rulesets" ? "rulesets" : "rules";
+  const setTab = (next: string) => {
+    const sp = new URLSearchParams(params.toString());
+    if (next === "rulesets") sp.set("tab", "rulesets");
+    else sp.delete("tab");
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+
   const qc = useQueryClient();
   const rules = useRules();
+  const { data: rulesets } = useRulesets();
   const [editing, setEditing] = useState<Rule | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [deleting, setDeleting] = useState<Rule | null>(null);
@@ -310,61 +326,87 @@ export function RulesPage() {
     <>
       <PageHeader
         title="路由规则"
-        description="从上往下匹配，拖拽调整优先级"
-        actions={<Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}><Plus /> 添加规则</Button>}
+        description={tab === "rulesets" ? "sing-box .srs 二进制规则集，被路由规则和 DNS 规则引用" : "从上往下匹配，拖拽调整优先级"}
+        actions={
+          tab === "rules" ? (
+            <Button size="sm" onClick={() => (setEditing(null), setFormOpen(true))}>
+              <Plus /> 添加规则
+            </Button>
+          ) : undefined
+        }
       />
-      <div className="mb-8">
-        <RuleTester onHighlight={setHighlight} />
+      <div className="mb-6">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList>
+            <TabsTrigger value="rules" className="gap-1.5 px-3.5">
+              <Signpost className="size-3.5" /> 路由规则
+              {rules.data && <span className="font-mono text-xs text-muted-foreground">{rules.data.length}</span>}
+            </TabsTrigger>
+            <TabsTrigger value="rulesets" className="gap-1.5 px-3.5">
+              <ListOrdered className="size-3.5" /> 规则集
+              {rulesets && <span className="font-mono text-xs text-muted-foreground">{rulesets.length}</span>}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
-      <QueryState query={rules} empty={<EmptyState icon={Signpost} title="还没有路由规则" description="所有流量都会走默认出站"><Button onClick={() => setFormOpen(true)}><Plus /> 添加规则</Button></EmptyState>}>
-        {(list) => (
-          <div className="overflow-hidden rounded-xl border bg-card">
-            <SortableList
-              items={list}
-              onReorder={(next) => {
-                qc.setQueryData(qk.rules.list(), next);
-                reorder.mutate(next.map((r) => r.id));
-              }}
-              className="divide-y"
-              renderItem={(r, { handleProps, index }) => (
-                <div className={cn("flex items-center gap-3 bg-card px-4 py-3.5 text-sm transition-colors", !r.enabled && "opacity-50", highlight === r.id && "bg-accent ring-1 ring-foreground/30 ring-inset")}>
-                  <DragHandle {...handleProps} />
-                  <span className="w-6 text-right font-mono text-xs text-muted-foreground">{index + 1}</span>
-                  <span className="hidden w-28 shrink-0 text-xs text-muted-foreground sm:inline">{RULE_TYPE_LABEL[r.type]}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-mono text-xs" title={`${r.note ? r.note + " · " : ""}命中 ${formatNumber(r.hits)} 次`}>
-                      {r.invert && <span className="mr-1 font-semibold">NOT</span>}
-                      {r.type === "logical"
-                        ? r.conditions.map((c, i) => (
-                            <span key={i}>
-                              {i > 0 && <span className="mx-1 font-semibold">{r.logicalMode.toUpperCase()}</span>}
-                              <span className="text-muted-foreground">{c.type}(</span>
-                              {c.values.join(", ")}
-                              <span className="text-muted-foreground">)</span>
-                            </span>
-                          ))
-                        : r.values.join(", ")}
-                    </div>
-                  </div>
-                  <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
-                  <OutboundTag value={r.outbound} className="max-w-28 truncate" />
-                  <Switch size="sm" checked={r.enabled} onCheckedChange={() => toggle.mutate(r)} aria-label="启用" />
-                  <Button size="icon-xs" variant="ghost" aria-label="编辑" onClick={() => (setEditing(r), setFormOpen(true))}><Pencil /></Button>
-                  <Button size="icon-xs" variant="ghost" aria-label="删除" className="text-muted-foreground hover:text-destructive" onClick={() => setDeleting(r)}><Trash2 /></Button>
-                </div>
-              )}
-            />
-            <div className="flex items-center gap-3 border-t bg-muted/30 px-4 py-3.5 text-xs text-muted-foreground">
-              <span className="w-[52px] text-right font-mono">final</span>
-              <span className="flex-1">其余所有流量</span>
-              <ArrowRight className="size-3.5" />
-              <OutboundTag value="节点选择" />
-            </div>
+      {tab === "rulesets" ? (
+        <RulesetsPage embedded />
+      ) : (
+        <>
+          <div className="mb-8">
+            <RuleTester onHighlight={setHighlight} />
           </div>
-        )}
-      </QueryState>
-      <RuleEditor open={formOpen} onOpenChange={setFormOpen} initial={editing} />
-      <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title="删除这条规则？" description="改动进入草稿，应用前可以放弃。" confirmLabel="删除" onConfirm={() => deleting && remove.mutateAsync(deleting)} />
+          <QueryState query={rules} empty={<EmptyState icon={Signpost} title="还没有路由规则" description="所有流量都会走默认出站"><Button onClick={() => setFormOpen(true)}><Plus /> 添加规则</Button></EmptyState>}>
+            {(list) => (
+              <div className="overflow-hidden rounded-xl border bg-card">
+                <SortableList
+                  items={list}
+                  onReorder={(next) => {
+                    qc.setQueryData(qk.rules.list(), next);
+                    reorder.mutate(next.map((r) => r.id));
+                  }}
+                  className="divide-y"
+                  renderItem={(r, { handleProps, index }) => (
+                    <div className={cn("flex items-center gap-3 bg-card px-4 py-3.5 text-sm transition-colors", !r.enabled && "opacity-50", highlight === r.id && "bg-accent ring-1 ring-foreground/30 ring-inset")}>
+                      <DragHandle {...handleProps} />
+                      <span className="w-6 text-right font-mono text-xs text-muted-foreground">{index + 1}</span>
+                      <span className="hidden w-28 shrink-0 text-xs text-muted-foreground sm:inline">{RULE_TYPE_LABEL[r.type]}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-xs" title={`${r.note ? r.note + " · " : ""}命中 ${formatNumber(r.hits)} 次`}>
+                          {r.invert && <span className="mr-1 font-semibold">NOT</span>}
+                          {r.type === "logical"
+                            ? r.conditions.map((c, i) => (
+                                <span key={i}>
+                                  {i > 0 && <span className="mx-1 font-semibold">{r.logicalMode.toUpperCase()}</span>}
+                                  <span className="text-muted-foreground">{c.type}(</span>
+                                  {c.values.join(", ")}
+                                  <span className="text-muted-foreground">)</span>
+                                </span>
+                              ))
+                            : r.values.join(", ")}
+                        </div>
+                      </div>
+                      <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
+                      <OutboundTag value={r.outbound} className="max-w-28 truncate" />
+                      <Switch size="sm" checked={r.enabled} onCheckedChange={() => toggle.mutate(r)} aria-label="启用" />
+                      <Button size="icon-xs" variant="ghost" aria-label="编辑" onClick={() => (setEditing(r), setFormOpen(true))}><Pencil /></Button>
+                      <Button size="icon-xs" variant="ghost" aria-label="删除" className="text-muted-foreground hover:text-destructive" onClick={() => setDeleting(r)}><Trash2 /></Button>
+                    </div>
+                  )}
+                />
+                <div className="flex items-center gap-3 border-t bg-muted/30 px-4 py-3.5 text-xs text-muted-foreground">
+                  <span className="w-[52px] text-right font-mono">final</span>
+                  <span className="flex-1">其余所有流量</span>
+                  <ArrowRight className="size-3.5" />
+                  <OutboundTag value="节点选择" />
+                </div>
+              </div>
+            )}
+          </QueryState>
+          <RuleEditor open={formOpen} onOpenChange={setFormOpen} initial={editing} />
+          <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title="删除这条规则？" description="改动进入草稿，应用前可以放弃。" confirmLabel="删除" onConfirm={() => deleting && remove.mutateAsync(deleting)} />
+        </>
+      )}
     </>
   );
 }

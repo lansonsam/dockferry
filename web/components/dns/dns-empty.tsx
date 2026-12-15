@@ -44,7 +44,7 @@ function DnsCheck({ container }: { container?: ContainerDetail }) {
     return (
       <p>
         {status === "missing" ? "代理网络不存在。" : "代理网络与预期配置不一致。"}
-        <Link className="underline" href="/containers/network">查看网关和端口 53 重定向规则</Link>
+        <Link className="underline" href="/containers?tab=network">查看网关和端口 53 重定向规则</Link>
       </p>
     );
   }
@@ -56,14 +56,14 @@ function DnsCheck({ container }: { container?: ContainerDetail }) {
           : "加入代理网络不会改写 Docker DNS。内置解析器 127.0.0.11 转发的查询可能绕过网关。"}
       </p>
       <p>在{container ? "此容器" : "已加入代理网络的容器"}内依次执行，观察
-        {container ? <Link className="underline" href="/dns/logs">全局查询日志</Link> : "本页"}是否出现对应域名。</p>
+        {container ? <Link className="underline" href="/monitor/logs?tab=dns">全局查询日志</Link> : "本页"}是否出现对应域名。</p>
       <pre className="select-all overflow-x-auto rounded-md border bg-background px-2 py-1.5 text-foreground">{`nslookup example.org\nnslookup example.com ${gateway}`}</pre>
       {configured ? (
         <p>若只有第二条有记录，请检查容器内的解析配置。若只显示来源 IP，请核对容器的网络地址。</p>
       ) : (
         <p>若只有第二条有记录且解析成功，可在对应 Compose 服务中设置 <code className="select-all text-foreground">{`dns: ["${gateway}"]`}</code>，重建该服务后确认它仍在代理网络中。</p>
       )}
-      <p>若两条都没有记录，请检查<Link className="underline" href="/containers/network">代理网络</Link>中的 DNS 重定向规则。</p>
+      <p>若两条都没有记录，请检查<Link className="underline" href="/containers?tab=network">代理网络</Link>中的 DNS 重定向规则。</p>
     </>
   );
 }

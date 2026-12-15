@@ -39,10 +39,11 @@ async function callMock(method: Method, path: string, body?: unknown): Promise<u
   return handleMock(method, path, body);
 }
 
-async function callHttp(method: Method, path: string, body?: unknown): Promise<unknown> {
+async function callHttp(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     credentials: "same-origin",
+    signal,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -55,7 +56,7 @@ async function callHttp(method: Method, path: string, body?: unknown): Promise<u
   }
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
-    if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
+    if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/") && !path.startsWith("/setup/")) {
       window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
     }
     throw new ApiError(res.status, err?.code ?? `HTTP_${res.status}`, err?.message ?? res.statusText, err?.details);
@@ -69,8 +70,9 @@ export async function request<S extends z.ZodType>(
   method: Method,
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<z.output<S>> {
-  const raw = USE_MOCK ? await callMock(method, path, body) : await callHttp(method, path, body);
+  const raw = USE_MOCK ? await callMock(method, path, body) : await callHttp(method, path, body, signal);
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     console.error(`[api] ${method} ${path} 响应校验失败`, parsed.error.issues);

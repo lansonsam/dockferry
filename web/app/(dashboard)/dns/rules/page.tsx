@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { DnsRulesPage } from "@/components/dns/rules-page";
-
-export const metadata: Metadata = { title: "DNS 分流规则" };
+import { redirect } from "next/navigation";
 
 export default function DnsRulesRoute() {
-  return (
-    <DnsRulesPage />
-  );
+  redirect("/dns/servers?tab=rules");
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -160,14 +161,14 @@ func TestGenerateBasicStructure(t *testing.T) {
 		t.Fatalf("route = %v", route)
 	}
 	rules := route["rules"].([]any)
-	if len(rules) != 3 {
-		t.Fatalf("route.rules = %d, want 3", len(rules))
+	if len(rules) != 5 {
+		t.Fatalf("route.rules = %d, want 5", len(rules))
 	}
 	r0 := rules[0].(map[string]any)
 	if r0["action"] != "sniff" {
 		t.Fatalf("first rule = %v", r0)
 	}
-	r2 := rules[2].(map[string]any)
+	r2 := rules[4].(map[string]any)
 	if r2["action"] != "route" || r2["outbound"] != "节点选择" {
 		t.Fatalf("domain rule = %v", r2)
 	}
@@ -296,8 +297,8 @@ func TestGenerateModeDirectAndGlobal(t *testing.T) {
 		if last["outbound"] != want {
 			t.Fatalf("%s mode: last rule = %v", mode, last)
 		}
-		if len(rules) != 3 {
-			t.Fatalf("%s mode: rules = %d, want 3 (sniff+hijack+catch-all)", mode, len(rules))
+		if len(rules) != 5 {
+			t.Fatalf("%s mode: rules = %d, want 5 (sniff+hijack+private+catch-all)", mode, len(rules))
 		}
 	}
 }
@@ -490,12 +491,12 @@ func TestGenerateDNSServers(t *testing.T) {
 	}
 }
 
-func TestGenerateFilterInvalidRegexIgnored(t *testing.T) {
+func TestGenerateEmptyGroupRejected(t *testing.T) {
 	in := baseInput()
 	in.Groups[1]["filter"] = "(unclosed"
 	_, _, errs := Generate(in)
-	if len(errs) > 0 {
-		t.Fatalf("invalid regex should be ignored like the mock: %v", errs)
+	if len(errs) == 0 {
+		t.Fatal("空策略组不应应用")
 	}
 }
 
@@ -509,6 +510,7 @@ func TestVmessTransport(t *testing.T) {
 	}
 	// 组的显式成员必须指向现存节点，否则引用校验会让生成失败
 	in.Groups[0]["members"] = []any{"vmess ws"}
+	in.Groups = in.Groups[:1]
 	_, compact, _ := Generate(in)
 	cfg := parse(t, compact)
 	outbounds := cfg["outbounds"].([]any)
@@ -617,8 +619,8 @@ func TestGenerateFetchInbound(t *testing.T) {
 		t.Fatalf("users = %v", users)
 	}
 	rules := cfg["route"].(map[string]any)["rules"].([]any)
-	// 顺序：sniff、hijack-dns、fetch 路由、fetch 兜底拒绝、用户规则
-	r2, r3 := rules[2].(map[string]any), rules[3].(map[string]any)
+	// 顺序：sniff、hijack-dns、私网保护、fetch 路由、fetch 兜底拒绝、用户规则
+	r2, r3 := rules[4].(map[string]any), rules[5].(map[string]any)
 	if r2["outbound"] != "节点选择" || r2["auth_user"].([]any)[0] != "fetch-1" || r2["inbound"].([]any)[0] != "fetch-in" {
 		t.Fatalf("fetch rule = %v", r2)
 	}
@@ -663,11 +665,11 @@ func TestGenerateContainerRoutes(t *testing.T) {
 	for i, r := range rules {
 		m := r.(map[string]any)
 		if _, ok := m["source_ip_cidr"]; ok {
-			if firstUser >= 0 {
-				t.Fatal("容器规则必须排在用户规则之前")
+			if firstUser < 0 {
+				t.Fatal("容器默认出口必须排在用户规则之后")
 			}
 			src = append(src, m)
-		} else if m["action"] == "route" && m["inbound"] == nil && firstUser < 0 && len(src) > 0 {
+		} else if m["domain_suffix"] != nil {
 			firstUser = i
 		}
 	}
@@ -691,5 +693,64 @@ func TestGenerateContainerRoutes(t *testing.T) {
 	in.Containers = []Row{{"name": "web", "proxied": true, "outbound": "不存在", "ip": "172.30.0.2"}}
 	if _, _, errs := Generate(in); len(errs) == 0 || !strings.Contains(errs[0], "不存在") {
 		t.Fatalf("errs = %v", errs)
+	}
+}
+
+func TestLargeAutoPoolAndExplicitMembers(t *testing.T) {
+	in := baseInput()
+	in.Nodes = nil
+	for i := 0; i < 234; i++ {
+		in.Nodes = append(in.Nodes, nodeRow(fmt.Sprintf("香港 %03d", i), "socks", true, nil))
+	}
+	in.Nodes = append([]Row{nodeRow("剩余流量", "socks", true, nil), nodeRow("香港 10x", "socks", true, nil)}, in.Nodes...)
+	g := groupRow("自动选择", "urltest", []string{"香港 10x"}, ".*")
+	g["exclude_filter"] = "剩余|10x"
+	got, _ := groupMembers(in, g, nil)
+	if len(got) != 25 || got[0] != "香港 10x" || got[1] != "香港 000" || got[24] != "香港 023" {
+		t.Fatalf("自动池错误 %v", got)
+	}
+	g["filter"] = "^香港"
+	got, _ = groupMembers(in, g, nil)
+	if len(got) != 235 {
+		t.Fatal("精确筛选被截断")
+	}
+}
+func TestCacheResolverAndRouteOrder(t *testing.T) {
+	in := baseInput()
+	in.DNSServers = []Row{{"tag": "other", "type": "udp", "address": "1.1.1.1"}, {"tag": "ali", "type": "udp", "server_group": "bootstrap", "address": "223.5.5.5", "detour": "direct"}, {"tag": "foreign", "type": "doh", "address": "https://dns.example.org/dns-query", "detour": "节点选择"}}
+	in.Containers = []Row{{"proxied": true, "ip": "172.30.0.2", "outbound": "节点选择"}}
+	in.Rules = append(in.Rules, Row{"type": "geosite", "match_values": []any{"cn"}, "outbound": "direct", "enabled": true})
+	in.Groups[0]["selected"] = "香港 01"
+	build := func() string {
+		_, data, errs := Generate(in)
+		if len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		cfg := parse(t, data)
+		cache := cfg["experimental"].(map[string]any)["cache_file"].(map[string]any)
+		if cache["enabled"] != true || cache["path"] != "dockferry.db" || cache["store_selected"] != nil {
+			t.Fatal(cache)
+		}
+		out := cfg["outbounds"].([]any)
+		if out[0].(map[string]any)["default"] != "香港 01" || out[2].(map[string]any)["domain_resolver"] != "ali" {
+			t.Fatal("选择或自举错误")
+		}
+		dns := cfg["dns"].(map[string]any)
+		if dns["optimistic"] == nil || dns["timeout"] != "5s" || dns["servers"].([]any)[2].(map[string]any)["domain_resolver"] != "ali" {
+			t.Fatal(dns)
+		}
+		rules := cfg["route"].(map[string]any)["rules"].([]any)
+		if rules[2].(map[string]any)["ip_is_private"] != true || rules[5].(map[string]any)["rule_set"] == nil || rules[6].(map[string]any)["source_ip_cidr"] == nil {
+			t.Fatal(rules)
+		}
+		return cache["cache_id"].(string)
+	}
+	prev := build()
+	if prev != build() {
+		t.Fatal("相同配置未复用缓存")
+	}
+	in.Groups[0]["selection_epoch"] = "new"
+	if prev == build() {
+		t.Fatal("显式重选复用了旧缓存")
 	}
 }

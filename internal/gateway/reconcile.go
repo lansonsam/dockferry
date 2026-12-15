@@ -100,6 +100,8 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 func (s *Service) startup(ctx context.Context) {
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 	cfg, err := s.networkConfig(ctx)
 	if err != nil {
 		return
@@ -118,6 +120,8 @@ func (s *Service) startup(ctx context.Context) {
 }
 
 func (s *Service) reapply(ctx context.Context) {
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 	cfg, err := s.networkConfig(ctx)
 	if err != nil {
 		return
@@ -147,9 +151,13 @@ func (s *Service) onStart(ctx context.Context, id, name string, attrs map[string
 	pol, err := st.GetContainerPolicy(ctx, name)
 	if err == nil {
 		if pol.Proxied { // 被重建的容器：按固定地址接回
-			s.mu.Lock()
-			s.reconcileLocked(ctx, cfg)
-			s.mu.Unlock()
+			s.networkMu.Lock()
+			defer s.networkMu.Unlock()
+			if current, e := s.networkConfig(ctx); e == nil && current == cfg {
+				s.mu.Lock()
+				s.reconcileLocked(ctx, cfg)
+				s.mu.Unlock()
+			}
 		}
 		return // 用户显式移出过的容器不自动加回
 	}

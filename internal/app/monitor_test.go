@@ -200,7 +200,8 @@ func TestWebSocketConnectionsAndTraffic(t *testing.T) {
 	if err := traffic.ReadJSON(&tick); err != nil {
 		t.Fatalf("read tick: %v", err)
 	}
-	if len(tick) != 2 || tick["up"] != 7 || tick["down"] != 70 {
+	// 帧带服务端毫秒时间戳 t（客户端按它去重合并），up/down 之外还要有 t。
+	if len(tick) != 3 || tick["up"] != 7 || tick["down"] != 70 || tick["t"] <= 0 {
 		t.Fatalf("tick = %v", tick)
 	}
 

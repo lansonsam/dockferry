@@ -1,3 +1,4 @@
+import { matchedNodes } from "@/schemas/group";
 import type { Node } from "@/schemas/node";
 import type { Subscription } from "@/schemas/subscription";
 import type { Group } from "@/schemas/group";
@@ -225,8 +226,7 @@ export function groupMembers(s: ConfigState, gr: Group): string[] {
   let members = [...gr.members];
   if (gr.filter) {
     try {
-      const re = new RegExp(gr.filter, "i");
-      members = [...members, ...enabled.filter((n) => re.test(n.name)).map((n) => n.name)];
+      members = [...members, ...matchedNodes(gr, enabled)];
     } catch {
       /* 非法正则：忽略 */
     }
@@ -248,7 +248,8 @@ export function buildConfig(s: ConfigState): Record<string, unknown> {
     return { ...cond(r.type, r.values), invert: r.invert || undefined, ...action };
   };
   // 与 Go 生成器一致：出站域名用第一个直连上游解析，没有就用系统解析器
-  const directResolver = s.dnsServers.find((d) => d.enabled && (!d.detour || d.detour === "direct"))?.tag ?? "local";
+  const direct = s.dnsServers.filter((d) => d.enabled && (!d.detour || d.detour === "direct") && /^(?:\w+:\/\/)?(?:\d+\.|\[)/.test(d.address));
+  const directResolver = direct.find((d) => d.group === "bootstrap")?.tag ?? direct[0]?.tag ?? "local";
   const config: Record<string, unknown> = {
     log: { level: s.settings.logLevel, timestamp: true },
     dns: {
@@ -265,6 +266,8 @@ export function buildConfig(s: ConfigState): Record<string, unknown> {
       final: s.dnsConfig.finalServer || s.dnsServers.find((d) => d.enabled)?.tag || "local",
       strategy: s.dnsConfig.strategy,
       disable_cache: !s.dnsConfig.cacheEnabled,
+      optimistic: s.dnsConfig.cacheEnabled ? { enabled: true, timeout: "30s" } : undefined,
+      timeout: "5s",
       client_subnet: s.dnsConfig.ecs.enabled ? s.dnsConfig.ecs.subnet : undefined,
     },
     inbounds: [
@@ -280,18 +283,24 @@ export function buildConfig(s: ConfigState): Record<string, unknown> {
         if (gr.type === "loadbalance") return { type: "urltest", ...common, url: gr.testUrl, interval: `${gr.intervalSec}s`, tolerance: 9999, _note: "loadbalance 由 dockferry-core 展开" };
         return { type: "urltest", ...common, url: gr.testUrl, interval: `${gr.intervalSec}s`, tolerance: gr.toleranceMs };
       }),
-      ...s.nodes.filter((n) => n.enabled).map(nodeOutbound),
+      ...s.nodes.filter((n) => n.enabled).map((n) => ({ ...nodeOutbound(n), domain_resolver: directResolver })),
       { type: "direct", tag: "direct" },
     ],
     route: {
       rules: [
         { action: "sniff", override_destination: s.settings.sniffOverrideDestination || undefined },
         { protocol: "dns", action: "hijack-dns" },
+        { ip_is_private: true, action: "route", outbound: "direct" },
+        { ip_cidr: ["100.64.0.0/10", "169.254.0.0/16", "fe80::/10"], action: "route", outbound: "direct" },
         ...(s.settings.mode === "direct"
           ? [{ action: "route", outbound: "direct" }]
           : s.settings.mode === "global"
             ? [{ action: "route", outbound: "节点选择" }]
             : s.rules.filter((r) => r.enabled).map(ruleOut)),
+        ...(s.settings.mode === "rule" ? db().containers.flatMap((c) => {
+          const ip = c.networks.find((n) => n.proxy)?.ip;
+          return c.proxied && ip && c.outbound !== "rule" ? [{ source_ip_cidr: [ip + "/32"], action: "route", outbound: c.outbound }] : [];
+        }) : []),
       ],
       rule_set: s.rulesets.map((rs) => ({ type: "remote", tag: rs.tag, format: rs.format, url: rs.url, ...(rs.detour && rs.detour !== "direct" ? { http_client: { detour: rs.detour } } : {}), update_interval: `${rs.updateIntervalHours}h` })),
       final: "节点选择",
@@ -299,6 +308,7 @@ export function buildConfig(s: ConfigState): Record<string, unknown> {
       auto_detect_interface: true,
     },
     experimental: {
+      cache_file: { enabled: true, path: "dockferry.db" },
       clash_api: { external_controller: "127.0.0.1:9090" },
     },
   };

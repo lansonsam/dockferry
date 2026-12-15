@@ -284,3 +284,17 @@ func (m *Manager) Sysctl(ctx context.Context, key string) (string, error) {
 func (m *Manager) Rules(ctx context.Context) (string, error) {
 	return m.run.Run(ctx, nil, "ip", "-4", "rule", "show")
 }
+
+// DNSRedirectReady 必须在同一条规则中匹配网桥、目的端口和重定向端口。
+func (m *Manager) DNSRedirectReady(ctx context.Context, s Spec) bool {
+	out, err := m.run.Run(ctx, nil, "nft", "list", "table", "inet", Table)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, fmt.Sprintf("iifname %q", s.Bridge)) && strings.Contains(line, "dport 53 ") && strings.Contains(line, "udp") && strings.Contains(line, "tcp") && strings.HasSuffix(strings.TrimSpace(line), fmt.Sprintf("redirect to :%d", s.DNSPort)) {
+			return true
+		}
+	}
+	return false
+}

@@ -16,45 +16,47 @@ import (
 
 // Group 是 proxy_groups 表的一行。
 type Group struct {
-	ID          string
-	Position    int
-	Tag         string
-	Type        string
-	Members     []string
-	Filter      string
-	TestURL     string
-	IntervalSec int
-	ToleranceMs int
-	Selected    *string
-	CreatedAt   int64
-	UpdatedAt   int64
+	ID            string
+	Position      int
+	Tag           string
+	Type          string
+	Members       []string
+	Filter        string
+	ExcludeFilter string
+	TestURL       string
+	IntervalSec   int
+	ToleranceMs   int
+	Selected      *string
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 // sameWritableFields 见 Node.sameWritableFields；selected 由内核立即生效操作维护，不算冲突。
 func (g Group) sameWritableFields(o Group) bool {
 	return g.Tag == o.Tag && g.Type == o.Type && strings.Join(g.Members, "\x00") == strings.Join(o.Members, "\x00") &&
-		g.Filter == o.Filter && g.TestURL == o.TestURL &&
+		g.Filter == o.Filter && g.ExcludeFilter == o.ExcludeFilter && g.TestURL == o.TestURL &&
 		g.IntervalSec == o.IntervalSec && g.ToleranceMs == o.ToleranceMs
 }
 
 // NewGroup 是创建/整体替换时的写入字段；ID、Position、时间戳由仓库生成。
 type NewGroup struct {
-	Tag         string
-	Type        string
-	Members     []string
-	Filter      string
-	TestURL     string
-	IntervalSec int
-	ToleranceMs int
+	Tag           string
+	Type          string
+	Members       []string
+	Filter        string
+	ExcludeFilter string
+	TestURL       string
+	IntervalSec   int
+	ToleranceMs   int
 }
 
-const groupColumns = `id, position, tag, type, members, filter, test_url, interval_sec, tolerance_ms, selected, created_at, updated_at`
+const groupColumns = `id, position, tag, type, members, filter, exclude_filter, test_url, interval_sec, tolerance_ms, selected, created_at, updated_at`
 
 func scanGroup(row interface{ Scan(...any) error }) (Group, error) {
 	var g Group
 	var selected sql.NullString
 	var members string
-	err := row.Scan(&g.ID, &g.Position, &g.Tag, &g.Type, &members, &g.Filter, &g.TestURL,
+	err := row.Scan(&g.ID, &g.Position, &g.Tag, &g.Type, &members, &g.Filter, &g.ExcludeFilter, &g.TestURL,
 		&g.IntervalSec, &g.ToleranceMs, &selected, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		return Group{}, err
@@ -155,9 +157,9 @@ func (db *DB) CreateGroup(ctx context.Context, in NewGroup) (Group, int64, error
 		return Group{}, 0, err
 	}
 	if _, err := tx.ExecContext(ctx, db.Rebind(
-		`INSERT INTO proxy_groups (id, position, tag, type, members, filter, test_url, interval_sec, tolerance_ms, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		id, pos, in.Tag, in.Type, membersJSON(in.Members), in.Filter, in.TestURL, in.IntervalSec, in.ToleranceMs, now, now); err != nil {
+		`INSERT INTO proxy_groups (id, position, tag, type, members, filter, exclude_filter, test_url, interval_sec, tolerance_ms, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		id, pos, in.Tag, in.Type, membersJSON(in.Members), in.Filter, in.ExcludeFilter, in.TestURL, in.IntervalSec, in.ToleranceMs, now, now); err != nil {
 		return Group{}, 0, db.duplicateGroupTagError(err, in.Tag)
 	}
 	rev, err := db.recordDraft(ctx, tx, "group", id, "create", fmt.Sprintf("新增策略组「%s」", in.Tag))
@@ -202,9 +204,9 @@ func (db *DB) UpdateGroup(ctx context.Context, id string, expect Group, in NewGr
 		return Group{}, 0, err
 	}
 	if _, err := tx.ExecContext(ctx, db.Rebind(
-		`UPDATE proxy_groups SET tag = ?, type = ?, members = ?, filter = ?, test_url = ?, interval_sec = ?, tolerance_ms = ?, updated_at = ?
+		`UPDATE proxy_groups SET tag = ?, type = ?, members = ?, filter = ?, exclude_filter = ?, test_url = ?, interval_sec = ?, tolerance_ms = ?, updated_at = ?
 		 WHERE id = ?`),
-		in.Tag, in.Type, membersJSON(in.Members), in.Filter, in.TestURL, in.IntervalSec, in.ToleranceMs, now, id); err != nil {
+		in.Tag, in.Type, membersJSON(in.Members), in.Filter, in.ExcludeFilter, in.TestURL, in.IntervalSec, in.ToleranceMs, now, id); err != nil {
 		return Group{}, 0, db.duplicateGroupTagError(err, in.Tag)
 	}
 	rev, err := db.recordDraft(ctx, tx, "group", id, "update", fmt.Sprintf("修改策略组「%s」", in.Tag))
@@ -226,8 +228,12 @@ func (db *DB) UpdateGroup(ctx context.Context, id string, expect Group, in NewGr
 // 内核切换成功后才有这次写入，语义上不存在“未应用的选中”。
 // 返回是否存在该组。
 func (db *DB) UpdateGroupSelected(ctx context.Context, id, member string) (bool, error) {
+	epoch, err := NewID()
+	if err != nil {
+		return false, err
+	}
 	res, err := db.ExecContext(ctx, db.Rebind(
-		`UPDATE proxy_groups SET selected = ? WHERE id = ?`), member, id)
+		`UPDATE proxy_groups SET selected = ?, selection_epoch = ? WHERE id = ?`), member, epoch, id)
 	if err != nil {
 		return false, err
 	}

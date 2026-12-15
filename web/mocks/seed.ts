@@ -1,3 +1,4 @@
+import { AUTO_EXCLUDE } from "@/schemas/group";
 import type { Node, NodeInput } from "@/schemas/node";
 import type { Subscription } from "@/schemas/subscription";
 import type { Group } from "@/schemas/group";
@@ -173,10 +174,10 @@ export function seedNodes(): Node[] {
 /* ------------------------------------------------------------------ */
 export function seedGroups(nodes: Node[]): Group[] {
   const names = (re: RegExp) => nodes.filter((n) => re.test(n.name)).map((n) => n.name);
-  const base = { testUrl: "https://www.gstatic.com/generate_204", intervalSec: 300, toleranceMs: 50 };
+  const base = { testUrl: "https://www.gstatic.com/generate_204", intervalSec: 600, toleranceMs: 120 };
   return [
     { id: "grp-select", tag: "节点选择", type: "selector", members: ["自动选择", "香港节点", "日本节点", "美国节点", ...names(/自建/)], filter: "", selected: "香港节点", ...base },
-    { id: "grp-auto", tag: "自动选择", type: "urltest", members: [], filter: "香港|日本|新加坡|台湾", selected: "香港 02 · IEPL", ...base },
+    { id: "grp-auto", tag: "自动选择", type: "urltest", members: [], filter: ".*", excludeFilter: AUTO_EXCLUDE, selected: "香港 02 · IEPL", ...base },
     { id: "grp-hk", tag: "香港节点", type: "urltest", members: [], filter: "香港|HK", selected: "香港 01 · IEPL", ...base },
     { id: "grp-jp", tag: "日本节点", type: "urltest", members: [], filter: "日本|东京|JP", selected: "日本 01 · 东京", ...base },
     { id: "grp-us", tag: "美国节点", type: "fallback", members: names(/美国/), filter: "", selected: "美国 01 · 洛杉矶", ...base },
@@ -344,7 +345,7 @@ export function seedDnsServers(): DnsServer[] {
     { id: "dns-1", tag: "阿里 DoH", type: "doh", group: "domestic", address: "https://223.5.5.5/dns-query", detour: "direct", enabled: true, latency: 12 },
     { id: "dns-2", tag: "腾讯 DoH", type: "doh", group: "domestic", address: "https://doh.pub/dns-query", detour: "direct", enabled: true, latency: 18 },
     { id: "dns-3", tag: "114 UDP", type: "udp", group: "domestic", address: "114.114.114.114", detour: "direct", enabled: false, latency: 9 },
-    { id: "dns-4", tag: "Cloudflare DoH", type: "doh", group: "foreign", address: "https://1.1.1.1/dns-query", detour: "节点选择", enabled: true, latency: 68 },
+    { id: "dns-4", tag: "Cloudflare DoH", type: "doh", group: "foreign", address: "https://1.1.1.1/dns-query", detour: "direct", enabled: true, latency: 68 },
     { id: "dns-5", tag: "Google DoT", type: "dot", group: "foreign", address: "tls://8.8.8.8", detour: "节点选择", enabled: true, latency: 84 },
     { id: "dns-6", tag: "Quad9 DoQ", type: "doq", group: "foreign", address: "quic://dns.quad9.net", detour: "节点选择", enabled: false, latency: null },
     { id: "dns-7", tag: "Bootstrap 阿里", type: "udp", group: "bootstrap", address: "223.5.5.5", detour: "direct", enabled: true, latency: 6 },

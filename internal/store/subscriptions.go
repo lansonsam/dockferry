@@ -276,14 +276,58 @@ func (db *DB) RecordRefresh(ctx context.Context, id string, ok bool, nodeCount i
 // 与其它订阅或手动节点重名的节点跳过（不报错）：手动节点是用户明确创建的，刷新不能覆盖它。
 // 返回实际插入的节点数和草稿 revision；订阅不存在返回 ErrNotFound。
 func (db *DB) ReplaceSubscriptionNodes(ctx context.Context, id string, nodes []NewNode, usage json.RawMessage) (int, int64, error) {
-	now := NowMillis()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+	count, rev, err := db.replaceNodesTx(ctx, tx, id, nodes, usage)
+	if err != nil {
+		return 0, 0, err
+	}
+	return count, rev, tx.Commit()
+}
+
+// ImportWizardSubscription 在一次事务内绑定唯一向导来源并替换节点，换源失败保留原数据。
+// 绑定由服务端独立生成，既不信任客户端传回的 ID，也不按名称接管已有订阅。
+func (db *DB) ImportWizardSubscription(ctx context.Context, in NewSubscription, nodes []NewNode, usage json.RawMessage) (Subscription, int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return Subscription{}, 0, err
+	}
+	defer tx.Rollback()
+	id, err := NewID()
+	if err != nil {
+		return Subscription{}, 0, err
+	}
+	if _, err = tx.ExecContext(ctx, db.Rebind("INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT (key) DO NOTHING"), "wizard_subscription_id", id); err != nil {
+		return Subscription{}, 0, err
+	}
+	if err = tx.QueryRowContext(ctx, db.Rebind("SELECT value FROM meta WHERE key = ?"), "wizard_subscription_id").Scan(&id); err != nil {
+		return Subscription{}, 0, err
+	}
+	if err = db.checkDuplicateSubName(ctx, tx, in.Name, id); err != nil {
+		return Subscription{}, 0, err
+	}
+	now := NowMillis()
+	if _, err = tx.ExecContext(ctx, db.Rebind(`INSERT INTO subscriptions (id,name,url,enabled,auto_update_hours,include_filter,exclude_filter,rename_rules,node_count,created_at,updated_at)
+ VALUES (?,?,?,?,?,?,?,?,0,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,enabled=excluded.enabled,updated_at=excluded.updated_at`), id, in.Name, in.URL, true, 24, "", "", "", now, now); err != nil {
+		return Subscription{}, 0, err
+	}
+	count, rev, err := db.replaceNodesTx(ctx, tx, id, nodes, usage)
+	if err != nil {
+		return Subscription{}, 0, err
+	}
+	if count == 0 {
+		return Subscription{}, 0, ErrConflict
+	}
+	return Subscription{ID: id, NodeCount: count}, rev, tx.Commit()
+}
+
+func (db *DB) replaceNodesTx(ctx context.Context, tx *sql.Tx, id string, nodes []NewNode, usage json.RawMessage) (int, int64, error) {
+	now := NowMillis()
 	var name string
-	err = tx.QueryRowContext(ctx, db.Rebind(`SELECT name FROM subscriptions WHERE id = ?`), id).Scan(&name)
+	err := tx.QueryRowContext(ctx, db.Rebind("SELECT name FROM subscriptions WHERE id = ?"), id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -385,9 +429,6 @@ func (db *DB) ReplaceSubscriptionNodes(ctx context.Context, id string, nodes []N
 	}
 	rev, err := db.recordDraft(ctx, tx, "subscription", id, "update", fmt.Sprintf("订阅「%s」更新：%d 个节点", name, inserted))
 	if err != nil {
-		return 0, 0, err
-	}
-	if err := tx.Commit(); err != nil {
 		return 0, 0, err
 	}
 	return inserted, rev, nil

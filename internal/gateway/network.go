@@ -215,6 +215,8 @@ func (s *Service) UpdateNetwork(ctx context.Context, in NetworkInput) (NetworkVi
 	if err := s.Supported(); err != nil {
 		return NetworkView{}, err
 	}
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, err := s.networkConfig(ctx)
@@ -313,6 +315,8 @@ func (s *Service) Repair(ctx context.Context) (NetworkView, error) {
 	if err := s.Supported(); err != nil {
 		return NetworkView{}, err
 	}
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 	s.mu.Lock()
 	cfg, err := s.networkConfig(ctx)
 	if err == nil {

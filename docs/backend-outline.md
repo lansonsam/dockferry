@@ -38,8 +38,8 @@ internal/
    - `internal/app/http.go` 的 `mountHTTP` 负责鉴权、来源过滤、WebSocket 和路由挂载。路由测试直接核对实际挂载的模块，避免重复构造配置应用器。
    - 规则集、订阅和 DNS 过滤列表共用当前面板的下载函数。生产入口 `New(cfg)` 使用 `netfetch.Fetch`，采集周期由 `traffic.NewCollector` 提供默认值。集成测试通过包内的 `newApp` 为单个实例注入替身或缩短采集周期。
 3. **每个模块只暴露两样东西：** `Name()` 和 `Mount(*httpx.Router)`。模块内部怎么拆文件（`handler.go`、`service.go`、`types.go`、`*_test.go`）由模块作者自己决定。
-4. **默认鉴权。** `r.Handle` 注册的路由自动要求登录（会话 Cookie 或 `Authorization: Bearer` API Token）。公开路由必须显式用 `r.Public`，目前有 8 条：`/healthz`、`/version`、`/api/v1/version`、setup/status、setup/claim、setup/complete、auth/login、auth/logout。
-   - **首次初始化**。读取状态不占用向导。首次打开向导时浏览器向 `POST /api/v1/setup/claim` 领取 15 分钟有效的 HttpOnly、SameSite=Strict Cookie。刷新时原浏览器续期，其他浏览器领取或提交返回 423 `SETUP_IN_PROGRESS`。凭证缺失且无人持有或凭证过期时，直接提交返回 403 `SETUP_TOKEN_REQUIRED`。管理员创建成功后清除凭证，后续步骤要求管理员会话。
+4. **默认鉴权。** `r.Handle` 注册的路由自动要求登录（会话 Cookie 或 `Authorization: Bearer` API Token）。公开路由必须显式用 `r.Public`，目前有 9 条：`/healthz`、`/version`、`/api/v1/version`、setup/status、setup/claim、setup/admin、setup/complete、auth/login、auth/logout。
+   - **首次初始化**。读取状态不占用向导。首次打开向导时浏览器向 `POST /api/v1/setup/claim` 领取 15 分钟有效的 HttpOnly、SameSite=Strict Cookie。刷新时原浏览器续期，其他浏览器领取或提交返回 423 `SETUP_IN_PROGRESS`。凭证缺失且无人持有或凭证过期时，直接提交返回 403 `SETUP_TOKEN_REQUIRED`。通过 `POST /setup/admin` 提交密码和可选数据库。仅面板模式直接完成。网关模式轮换向导凭证，仅允许访问初始化所需接口，重启或过期后须验证原密码。成功应用配置后，`POST /setup/complete` 携带当前 `snapshotId` 完成初始化并签发正式会话。
    - **部署边界**。凭证摘要保存在单个后端进程内，重启或超时后可以重新领取。首次访问者仍可领取，部署时应限制未初始化面板的访问范围。同一浏览器配置下的标签页共享 Cookie。
    - **首屏导航**。初始化后，`setup/status` 返回与概览共用的 `features` 列表。Next 代理将列表传给服务端布局，实时概览返回后再更新。该列表仅用于展示，不参与接口权限判断。
    - **API Token：** read 只允许 GET / HEAD（含 WebSocket 握手），write 允许全部方法。`r.SessionOnly` 注册的路由只接受浏览器会话，任何令牌都 403 `TOKEN_FORBIDDEN`：令牌管理、访问控制、改密码、会话列表 / 踢出——令牌不能给自己续命或提权、不能把管理员锁在外面、不能接管管理员账号。只带 Bearer、不带 Cookie 的写请求不校验 Origin（浏览器跨站加不了 Authorization 头）；带 Cookie 的仍校验。

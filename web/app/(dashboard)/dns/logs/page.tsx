@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { DnsLogsPage } from "@/components/dns/logs-page";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "DNS 查询日志" };
-
-export default function DnsLogsRoute() {
-  return (
-    <DnsLogsPage />
-  );
+export default function Page() {
+  redirect("/monitor/logs?tab=dns");
 }

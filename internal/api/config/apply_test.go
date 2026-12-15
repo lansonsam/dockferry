@@ -77,7 +77,9 @@ func (k *fakeKernel) ActiveConfig(ctx context.Context) ([]byte, error) {
 }
 
 func (k *fakeKernel) ClashAPIAddr() string { return k.clash }
-func (k *fakeKernel) FetchProxy() (string, string) { return "127.0.0.1:19091", "test-fetch-token-0000000000000000" }
+func (k *fakeKernel) FetchProxy() (string, string) {
+	return "127.0.0.1:19091", "test-fetch-token-0000000000000000"
+}
 
 func (k *fakeKernel) numApplies() int {
 	k.mu.Lock()
@@ -710,5 +712,32 @@ func TestApplySnapshotRestoresAndApplies(t *testing.T) {
 	db.QueryRowContext(ctx, `SELECT reason FROM config_revisions WHERE id = ?`, revID).Scan(&reason)
 	if reason != "恢复快照测试" {
 		t.Fatalf("reason = %q", reason)
+	}
+}
+
+func TestApplyAtomicJobFailure(t *testing.T) {
+	db := testDB(t)
+	seedMinimum(t, db)
+	k := newFakeKernel()
+	k.writtenConf = []byte("{}")
+	m, ev := newModule(db, k)
+	if _, err := db.Exec("CREATE TRIGGER fail_success BEFORE UPDATE ON apply_jobs WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT, 'injected'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := m.Apply(context.Background(), "测试"); err == nil || res.OK || ev.has("config.applied") {
+		t.Fatal("终态写入失败却成功")
+	}
+	if string(k.writtenConf) != "{}" || k.numApplies() != 2 {
+		t.Fatal("内核未回滚")
+	}
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM config_revisions").Scan(&n); err != nil || n != 0 {
+		t.Fatal("修订未回滚", err)
+	}
+	if _, err := db.Exec("DROP TRIGGER fail_success"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := m.Apply(context.Background(), "重试"); err != nil || !res.OK || !ev.has("config.applied") {
+		t.Fatal("重试未通知", err)
 	}
 }

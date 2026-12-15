@@ -1,10 +1,11 @@
-import type { Metadata } from "next";
+import { Suspense } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
 import { LogsPage } from "@/components/monitor/logs-page";
 
-export const metadata: Metadata = { title: "日志" };
-
-export default function LogsRoute() {
+export default function Page() {
   return (
-    <LogsPage />
+    <Suspense fallback={<Skeleton className="h-96" />}>
+      <LogsPage />
+    </Suspense>
   );
 }

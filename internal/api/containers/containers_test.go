@@ -13,11 +13,17 @@ import (
 
 type detailGateway struct {
 	Gateway
-	detail gateway.ContainerDetail
+	detail    gateway.ContainerDetail
+	injectID  string
+	injectErr error
 }
 
 func (g detailGateway) Container(context.Context, string) (gateway.ContainerDetail, error) {
 	return g.detail, nil
+}
+
+func (g detailGateway) InjectDNS(context.Context, string) (string, error) {
+	return g.injectID, g.injectErr
 }
 
 type testDNSLog map[string][]DNSEntry
@@ -58,5 +64,27 @@ func TestDetailDNS(t *testing.T) {
 				t.Fatalf("容器 DNS 详情与实际状态不符：%s", w.Body)
 			}
 		})
+	}
+}
+
+func TestInjectDNSRoute(t *testing.T) {
+	m := New(detailGateway{injectID: "new-id-123"}, nil, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/containers/old-1/dns/inject", nil)
+	req.SetPathValue("id", "old-1")
+	w := httptest.NewRecorder()
+	m.injectDNS(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["id"] != "new-id-123" {
+		t.Fatalf("响应与预期不符：%s", w.Body)
+	}
+
+	mErr := New(detailGateway{injectErr: gateway.ErrInvalid}, nil, nil)
+	w2 := httptest.NewRecorder()
+	mErr.injectDNS(w2, req)
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("ErrInvalid 应映射 400，实际 %d", w2.Code)
 	}
 }

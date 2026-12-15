@@ -4,6 +4,7 @@ import {
   containerDetailSchema,
   containerListSchema,
   containerSchema,
+  dnsInjectResultSchema,
   networkSchema,
   type AutoJoin,
   type ContainerProxyInput,
@@ -18,6 +19,8 @@ export const containersApi = {
   setProxy: (id: string, input: ContainerProxyInput) =>
     request(containerSchema, "PUT", `/containers/${id}/proxy`, input),
   restart: (id: string) => request(okSchema, "POST", `/containers/${id}/restart`),
+  /** 按原配置重建非 Compose 容器，将 DNS 指向代理网络网关 */
+  injectDns: (id: string) => request(dnsInjectResultSchema, "POST", `/containers/${id}/dns/inject`),
 };
 
 export const networkApi = {

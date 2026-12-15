@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { SubscriptionsPage } from "@/components/proxies/subscriptions-page";
-
-export const metadata: Metadata = { title: "订阅" };
+import { redirect } from "next/navigation";
 
 export default function SubscriptionsRoute() {
-  return (
-    <SubscriptionsPage />
-  );
+  redirect("/proxies/nodes?tab=subscriptions");
 }

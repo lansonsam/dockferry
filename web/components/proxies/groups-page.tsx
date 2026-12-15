@@ -1,4 +1,7 @@
 "use client";
+import { AUTO_EXCLUDE, matchedNodes } from "@/schemas/group";
+
+import { useSpeed } from "@/components/common/speed-progress";
 
 import { useEffect, useMemo, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -27,13 +30,12 @@ import { CountryFlag } from "@/components/common/country-flag";
 import { cn } from "@/lib/utils";
 
 /** 计算策略组实际成员：手动成员 + 正则匹配的启用节点 */
-export function effectiveMembers(g: Pick<Group, "members" | "filter">, nodes: Node[], groups: Group[]) {
+export function effectiveMembers(g: Group, nodes: Node[], groups: Group[]) {
   const enabled = nodes.filter((n) => n.enabled);
-  let list = [...g.members];
+  const list = [...g.members];
   if (g.filter) {
     try {
-      const re = new RegExp(g.filter, "i");
-      list = [...list, ...enabled.filter((n) => re.test(n.name)).map((n) => n.name)];
+      list.push(...matchedNodes(g, nodes));
     } catch {
       /* ignore */
     }
@@ -42,7 +44,7 @@ export function effectiveMembers(g: Pick<Group, "members" | "filter">, nodes: No
   return [...new Set(list)].filter((m) => valid.has(m));
 }
 
-const EMPTY: GroupInput = { tag: "", type: "selector", members: [], filter: "", testUrl: "https://www.gstatic.com/generate_204", intervalSec: 300, toleranceMs: 50 };
+const EMPTY: GroupInput = { tag: "", type: "selector", members: [], filter: "", testUrl: "https://www.gstatic.com/generate_204", intervalSec: 600, toleranceMs: 120 };
 
 function GroupEditor({ open, onOpenChange, initial, nodes, groups }: { open: boolean; onOpenChange: (v: boolean) => void; initial: Group | null; nodes: Node[]; groups: Group[] }) {
   const form = useForm<GroupInput>({ resolver: zodResolver(groupInputSchema), defaultValues: EMPTY });
@@ -56,6 +58,7 @@ function GroupEditor({ open, onOpenChange, initial, nodes, groups }: { open: boo
     }
   }, [open, initial, form]);
   const members = form.watch("members");
+  const excludeFilter = form.watch("excludeFilter");
   const filter = form.watch("filter");
   const type = form.watch("type");
   const save = useDraftMutation((v: GroupInput) => (initial ? groupsApi.update(initial.id, v) : groupsApi.create(v)), {
@@ -63,13 +66,12 @@ function GroupEditor({ open, onOpenChange, initial, nodes, groups }: { open: boo
     success: (g) => `已保存策略组「${g.tag}」`,
     onSuccess: () => onOpenChange(false),
   });
-  const candidates = [...groups.filter((g) => g.tag !== initial?.tag).map((g) => ({ v: g.tag, label: `组 · ${g.tag}` })), { v: "direct", label: "直连 direct" }, ...nodes.map((n) => ({ v: n.name, label: n.name }))].filter((c) => !members.includes(c.v));
+  const candidates = [...groups.filter((g) => g.tag !== initial?.tag).map((g) => ({ v: g.tag, label: `组 · ${g.tag}` })), { v: "direct", label: "直连 direct" }, ...nodes.filter((n) => n.enabled).map((n) => ({ v: n.name, label: n.name }))].filter((c) => !members.includes(c.v));
   let matched: string[] = [];
   let filterError = "";
   if (filter) {
     try {
-      const re = new RegExp(filter, "i");
-      matched = nodes.filter((n) => n.enabled && re.test(n.name)).map((n) => n.name);
+      matched = matchedNodes({ type, filter, excludeFilter, members }, nodes);
     } catch {
       filterError = "正则表达式无效";
     }
@@ -92,7 +94,13 @@ function GroupEditor({ open, onOpenChange, initial, nodes, groups }: { open: boo
                 control={form.control}
                 name="type"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  <Select value={field.value} onValueChange={(value) => {
+                    field.onChange(value);
+                    if (!initial && value === "urltest" && !filter && !members.length) {
+                      form.setValue("filter", ".*");
+                      form.setValue("excludeFilter", AUTO_EXCLUDE);
+                    }
+                  }}>
                     <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {groupTypeSchema.options.map((t) => (
@@ -142,6 +150,16 @@ function GroupEditor({ open, onOpenChange, initial, nodes, groups }: { open: boo
           <Field label="按正则自动匹配节点" error={filterError} hint={filter ? `当前匹配 ${matched.length} 个节点：${matched.slice(0, 4).join("、")}${matched.length > 4 ? "…" : ""}` : "留空则不启用"}>
             <Input className="font-mono" {...form.register("filter")} placeholder="香港|HK" />
           </Field>
+          {type === "urltest" && (
+            <Button type="button" variant="outline" size="sm" onClick={() => {
+              form.setValue("excludeFilter", AUTO_EXCLUDE);
+              form.setValue("intervalSec", 600);
+              form.setValue("toleranceMs", 120);
+            }}>使用推荐排除规则、600 秒间隔和 120 ms 容差</Button>
+          )}
+          <Field label="排除正则" hint="只影响自动匹配。自动选择使用 .* 时按节点顺序最多取 24 个，手选成员和精确正则不限。">
+            <Input className="font-mono" {...form.register("excludeFilter")} />
+          </Field>
           {type !== "selector" && (
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="测试地址" className="sm:col-span-3">
@@ -174,7 +192,7 @@ export function GroupsPage() {
   const [editing, setEditing] = useState<Group | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [deleting, setDeleting] = useState<Group | null>(null);
-  const [testing, setTesting] = useState<string | null>(null);
+  const { progress, test } = useSpeed();
   const nodeByName = useMemo(() => new Map(nodes.map((n) => [n.name, n])), [nodes]);
 
   // selector 切换节点：立即生效（不走草稿），乐观更新
@@ -196,18 +214,6 @@ export function GroupsPage() {
   });
   const reorder = useDraftMutation((ids: string[]) => groupsApi.reorder(ids), { invalidate: [], success: "策略组顺序已调整" });
   const remove = useDraftMutation((g: Group) => groupsApi.remove(g.id), { invalidate: [qk.groups.all], success: (_, g) => `已删除策略组「${g.tag}」` });
-
-  const testGroup = async (g: Group) => {
-    setTesting(g.id);
-    try {
-      await groupsApi.test(g.id);
-      await qc.invalidateQueries({ queryKey: qk.nodes.all });
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setTesting(null);
-    }
-  };
 
   return (
     <>
@@ -238,8 +244,8 @@ export function GroupsPage() {
                       {members.length} 个成员
                     </span>
                     <div className="ml-auto flex items-center gap-1">
-                      <Button size="xs" variant="ghost" onClick={() => void testGroup(g)} disabled={testing === g.id}>
-                        {testing === g.id ? <Loader2 className="animate-spin" /> : <Zap />} 测速
+                      <Button size="xs" variant="ghost" onClick={() => void test([g.id], "group")} disabled={progress?.phase === "running"}>
+                        {progress?.kind === "group" && progress.pending.has(g.id) ? <Loader2 className="animate-spin" /> : <Zap />} 测速
                       </Button>
                       <Button size="icon-xs" variant="ghost" aria-label="编辑" onClick={() => (setEditing(g), setFormOpen(true))}><Pencil /></Button>
                       <Button size="icon-xs" variant="ghost" aria-label="删除" className="text-muted-foreground hover:text-destructive" onClick={() => setDeleting(g)}><Trash2 /></Button>

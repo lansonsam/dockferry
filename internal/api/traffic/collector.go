@@ -17,6 +17,27 @@ type Source interface {
 	StartedAt() time.Time
 }
 
+// LiveSource 是可选的实时每秒速率流（platform/singbox.Local 实现）。
+// 采集器常驻订阅它并保留最近 5 分钟环形缓冲，避免浏览器关闭或刷新后仪表盘图表归零。
+type LiveSource interface {
+	Running() bool
+	Traffic(ctx context.Context, fn func(singbox.TrafficTick)) error
+}
+
+// TimedTick 是带服务端毫秒时间戳的每秒上下行速率。
+type TimedTick struct {
+	T    int64 `json:"t"`
+	Up   int64 `json:"up"`
+	Down int64 `json:"down"`
+}
+
+// liveRetention 是实时速率环形缓冲保留条数；liveFreshWindow 是「新鲜点」时间窗口：
+// 超过这个时长没有新点（内核停止 / 断流）就把旧点视为过期，不再当成当前实时速率。
+const (
+	liveRetention     = 300 // 后台常驻保留最近 5 分钟（每秒 1 点）
+	liveFreshWindowMs = 10_000
+)
+
 // Archive 写 traffic_stats。
 type Archive interface {
 	AddTraffic(ctx context.Context, rows []store.TrafficDelta) error
@@ -60,6 +81,7 @@ type Collector struct {
 	prevUp    int64
 	prevDown  int64
 	conns     map[string]connState
+	pendingMu sync.Mutex // 保护 pending：Sample/Flush 写，HTTP history 读未刷盘增量
 	pending   map[pendingKey]*[2]int64
 	lastPrune time.Time
 	lastErr   string
@@ -70,6 +92,15 @@ type Collector struct {
 	speeds    map[string][2]float64
 	speedAt   time.Time
 	lastAt    time.Time
+
+	// 后台常驻每秒总速率环形缓冲 + WS 订阅广播，保证页面关闭重开后曲线不丢。
+	liveMu   sync.Mutex
+	liveRing []TimedTick
+	liveSubs map[chan TimedTick]struct{}
+
+	// historyMu 是历史查询与刷盘的协调锁：Flush 在写库 + 提交期间持写锁，history 的
+	// 「读库 + 合并内存 pending」持读锁，避免读到旧库后恰逢交换导致整批两端都取不到。
+	historyMu sync.RWMutex
 }
 
 type connState struct {
@@ -101,12 +132,17 @@ func NewCollector(source Source, archive Archive, containers ContainerResolver, 
 		source: source, archive: archive, containers: containers, log: log,
 		sample: sample, flushEvery: flush, now: time.Now,
 		conns: map[string]connState{}, pending: map[pendingKey]*[2]int64{},
+		liveSubs: map[chan TimedTick]struct{}{},
 	}
 }
 
 // Run 阻塞到 ctx 取消；退出前用独立的超时把最后一批写库。
 func (c *Collector) Run(ctx context.Context) {
 	c.started = c.now()
+	var liveWG sync.WaitGroup
+	if live, ok := c.source.(LiveSource); ok {
+		liveWG.Go(func() { c.runLive(ctx, live) })
+	}
 	sample := time.NewTicker(c.sample)
 	defer sample.Stop()
 	flush := time.NewTicker(c.flushEvery)
@@ -114,6 +150,7 @@ func (c *Collector) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			liveWG.Wait()
 			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			c.Sample(sctx)
 			cancel()
@@ -132,6 +169,118 @@ func (c *Collector) Run(ctx context.Context) {
 			cancel()
 		}
 	}
+}
+
+// runLive 常驻订阅内核 /traffic 流；内核未启动或重启断流时退避重连，不依赖浏览器是否打开。
+func (c *Collector) runLive(ctx context.Context, live LiveSource) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if live.Running() {
+			_ = live.Traffic(ctx, func(t singbox.TrafficTick) {
+				c.RecordLive(TimedTick{T: c.now().UnixMilli(), Up: t.Up, Down: t.Down})
+			})
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// RecordLive 写入一条实时速率并广播给所有在线订阅者（供后台流和测试调用）。
+func (c *Collector) RecordLive(t TimedTick) {
+	c.liveMu.Lock()
+	if len(c.liveRing) == liveRetention {
+		copy(c.liveRing, c.liveRing[1:])
+		c.liveRing = c.liveRing[:liveRetention-1]
+	}
+	c.liveRing = append(c.liveRing, t)
+	for ch := range c.liveSubs {
+		select {
+		case ch <- t:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- t:
+			default:
+			}
+		}
+	}
+	c.liveMu.Unlock()
+}
+
+// RecentTicks 返回后台缓存的最近 limit 条实时速率（按时间正序）。
+// 仅用末点判定断流，正常采集时保留请求窗口的全部历史。
+func (c *Collector) RecentTicks(limit int) []TimedTick {
+	c.liveMu.Lock()
+	defer c.liveMu.Unlock()
+	if limit <= 0 || limit > liveRetention {
+		limit = liveRetention
+	}
+	now := c.now().UnixMilli()
+	n := len(c.liveRing)
+	if n == 0 || now-c.liveRing[n-1].T > liveFreshWindowMs {
+		return []TimedTick{}
+	}
+	out := make([]TimedTick, 0, limit)
+	for _, tick := range c.liveRing[max(0, n-limit):] {
+		if now-tick.T <= int64(limit)*1000 {
+			out = append(out, tick)
+		}
+	}
+	return out
+}
+
+// SubscribeLive 订阅实时速率推送；返回只读通道和退订函数。
+func (c *Collector) SubscribeLive() (<-chan TimedTick, func()) {
+	ch := make(chan TimedTick, 4)
+	c.liveMu.Lock()
+	c.liveSubs[ch] = struct{}{}
+	c.liveMu.Unlock()
+	return ch, func() {
+		c.liveMu.Lock()
+		delete(c.liveSubs, ch)
+		c.liveMu.Unlock()
+	}
+}
+
+// PendingRows 返回尚未刷库的内存流量增量，供 /traffic/history 实时叠加展示。
+func (c *Collector) PendingRows(dimension string, from, to int64) []store.TrafficRow {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	return c.pendingRowsLocked(dimension, from, to)
+}
+
+func (c *Collector) pendingRowsLocked(dimension string, from, to int64) []store.TrafficRow {
+	var out []store.TrafficRow
+	for k, v := range c.pending {
+		if k.dimension == dimension && k.bucket >= from && k.bucket < to {
+			out = append(out, store.TrafficRow{Bucket: k.bucket, Dimension: k.dimension, Key: k.key, Up: v[0], Down: v[1]})
+		}
+	}
+	return out
+}
+
+// ReadHistory 在同一把读锁内完成「调用方读库 + 合并内存 pending」，与 Flush 的写锁互斥：
+// 刷盘提交成功前，查询要么读到旧库 + 这批 pending，要么等刷盘结束后读到新库，不会漏计。
+// 这一步持读锁执行期间，pending 不会被 Flush 交换走。
+func (c *Collector) ReadHistory(dimension string, from, to int64, load func() ([]store.TrafficRow, error)) ([]store.TrafficRow, error) {
+	c.historyMu.RLock()
+	defer c.historyMu.RUnlock()
+	rows, err := load()
+	if err != nil {
+		return nil, err
+	}
+	c.pendingMu.Lock()
+	pending := c.pendingRowsLocked(dimension, from, to)
+	c.pendingMu.Unlock()
+	return append(rows, pending...), nil
 }
 
 func (c *Collector) keysOf(conn singbox.Connection) [3]string {
@@ -156,6 +305,8 @@ func (c *Collector) add(bucket int64, keys [3]string, up, down int64) {
 		return
 	}
 	up, down = max(up, 0), max(down, 0)
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
 	for i, dim := range dimensions {
 		k := pendingKey{bucket, dim, keys[i]}
 		p := c.pending[k]
@@ -317,20 +468,43 @@ func (c *Collector) distribute(bucket int64, gone []connState, up, down int64) {
 }
 
 // Flush 把积压的增量写库；没有积压时不碰数据库。失败时保留积压，下次重试。
+// 持 historyMu 写锁完成「交换 pending → 写库 → 提交成功」：期间 history 的「读库 + 合并 pending」
+// 会等这次刷盘结束再读，不会出现读到旧库、pending 又已被取空的漏计窗口。
 func (c *Collector) Flush(ctx context.Context) {
-	if len(c.pending) > 0 {
-		rows := make([]store.TrafficDelta, 0, len(c.pending))
-		for k, v := range c.pending {
-			rows = append(rows, store.TrafficDelta{Bucket: k.bucket, Dimension: k.dimension, Key: k.key, Up: v[0], Down: v[1]})
-		}
-		if err := c.archive.AddTraffic(ctx, rows); err != nil {
-			if errors.Is(err, store.ErrUnavailable) {
-				return // 面板尚未初始化：没有库可写，积压保留
+	c.historyMu.Lock()
+	defer c.historyMu.Unlock()
+	c.pendingMu.Lock()
+	if len(c.pending) == 0 {
+		c.pendingMu.Unlock()
+		c.lastErr = ""
+		return
+	}
+	snapshot := c.pending
+	c.pending = map[pendingKey]*[2]int64{}
+	c.pendingMu.Unlock()
+
+	rows := make([]store.TrafficDelta, 0, len(snapshot))
+	for k, v := range snapshot {
+		rows = append(rows, store.TrafficDelta{Bucket: k.bucket, Dimension: k.dimension, Key: k.key, Up: v[0], Down: v[1]})
+	}
+	if err := c.archive.AddTraffic(ctx, rows); err != nil {
+		// 写库失败：把这一批合并回 pending，下次重试不丢字节。
+		c.pendingMu.Lock()
+		for k, v := range snapshot {
+			p := c.pending[k]
+			if p == nil {
+				p = &[2]int64{}
+				c.pending[k] = p
 			}
-			c.report(fmt.Sprintf("流量归档写入失败，稍后重试：%v", err))
-			return
+			p[0] += v[0]
+			p[1] += v[1]
 		}
-		c.pending = map[pendingKey]*[2]int64{}
+		c.pendingMu.Unlock()
+		if errors.Is(err, store.ErrUnavailable) {
+			return // 面板尚未初始化：没有库可写，积压保留
+		}
+		c.report(fmt.Sprintf("流量归档写入失败，稍后重试：%v", err))
+		return
 	}
 	c.lastErr = ""
 }

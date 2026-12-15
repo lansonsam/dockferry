@@ -1,25 +1,15 @@
 import {
   Activity,
-  Archive,
   BarChart3,
   Boxes,
   Cable,
-  Cpu,
-  Database,
   FileCode2,
-  Filter,
   Gauge,
   Globe,
   Layers,
-  ListOrdered,
-  Network,
   NotebookText,
-  Rss,
-  ScrollText,
   Server,
   Settings,
-  Shield,
-  ShieldBan,
   Signpost,
   type LucideIcon,
 } from "lucide-react";
@@ -27,62 +17,53 @@ import {
 export type NavItem = { title: string; href: string; icon: LucideIcon; keywords?: string };
 export type NavGroup = { label: string | null; items: NavItem[] };
 
-/** 侧边栏分组（设计文档 3.1） */
+/** 侧边栏分组（精简合并后的 12 项主导航，旧路由均保留重定向） */
 export const NAV: NavGroup[] = [
   { label: null, items: [{ title: "仪表盘", href: "/", icon: Gauge, keywords: "dashboard overview" }] },
   {
     label: "代理",
     items: [
-      { title: "节点", href: "/proxies/nodes", icon: Server, keywords: "nodes proxy" },
-      { title: "订阅", href: "/proxies/subscriptions", icon: Rss, keywords: "subscription" },
-      { title: "策略组", href: "/proxies/groups", icon: Layers, keywords: "groups selector" },
-      { title: "路由规则", href: "/proxies/rules", icon: Signpost, keywords: "rules route" },
-      { title: "规则集", href: "/proxies/rulesets", icon: ListOrdered, keywords: "ruleset srs" },
+      { title: "节点与订阅", href: "/proxies/nodes", icon: Server, keywords: "nodes proxy subscription 订阅 speedtest delay latency 测速" },
+      { title: "策略组", href: "/proxies/groups", icon: Layers, keywords: "groups selector urltest fallback" },
+      { title: "路由规则", href: "/proxies/rules", icon: Signpost, keywords: "rules route ruleset srs 规则集" },
     ],
   },
   {
     label: "容器",
     items: [
-      { title: "容器列表", href: "/containers", icon: Boxes, keywords: "docker containers" },
-      { title: "代理网络", href: "/containers/network", icon: Network, keywords: "dockferry-net nftables" },
+      { title: "容器拓扑", href: "/containers", icon: Boxes, keywords: "docker containers network dockferry-net nftables 代理网络" },
     ],
   },
   {
     label: "DNS",
     items: [
-      { title: "上游服务器", href: "/dns/servers", icon: Globe, keywords: "dns upstream doh" },
-      { title: "分流规则", href: "/dns/rules", icon: Filter, keywords: "dns rules fakeip" },
-      { title: "本地记录", href: "/dns/records", icon: NotebookText, keywords: "dns records hosts" },
-      { title: "广告过滤", href: "/dns/filters", icon: ShieldBan, keywords: "adblock filters" },
-      { title: "查询日志", href: "/dns/logs", icon: ScrollText, keywords: "dns logs query" },
-      { title: "缓存", href: "/dns/cache", icon: Database, keywords: "dns cache" },
+      { title: "DNS 设置", href: "/dns/servers", icon: Globe, keywords: "dns upstream doh rules fakeip cache 上游 分流规则 缓存" },
+      { title: "记录与过滤", href: "/dns/records", icon: NotebookText, keywords: "dns records hosts adblock filters 本地记录 广告过滤" },
     ],
   },
   {
     label: "监控",
     items: [
-      { title: "实时连接", href: "/monitor/connections", icon: Cable, keywords: "connections" },
-      { title: "流量统计", href: "/monitor/traffic", icon: BarChart3, keywords: "traffic history" },
-      { title: "日志", href: "/monitor/logs", icon: Activity, keywords: "logs" },
+      { title: "实时连接", href: "/monitor/connections", icon: Cable, keywords: "connections active" },
+      { title: "流量统计", href: "/monitor/traffic", icon: BarChart3, keywords: "traffic history stats" },
+      { title: "日志中心", href: "/monitor/logs", icon: Activity, keywords: "logs access dns query 访问日志 查询日志" },
     ],
   },
   {
     label: "系统",
     items: [
-      { title: "常规设置", href: "/settings/general", icon: Settings, keywords: "settings general" },
-      { title: "配置文件", href: "/settings/config", icon: FileCode2, keywords: "config json" },
-      { title: "备份与恢复", href: "/settings/backup", icon: Archive, keywords: "backup snapshot" },
-      { title: "内核管理", href: "/settings/core", icon: Cpu, keywords: "core sing-box upgrade" },
-      { title: "安全", href: "/settings/security", icon: Shield, keywords: "security password token" },
+      { title: "系统设置", href: "/settings/general", icon: Settings, keywords: "settings general security password token core sing-box upgrade 安全 内核" },
+      { title: "配置与备份", href: "/settings/config", icon: FileCode2, keywords: "config json override backup snapshot 备份 快照" },
     ],
   },
 ];
 
-const PANEL_PATHS = new Set(["/", "/monitor/logs", "/settings/security", "/settings/core"]);
+const PANEL_PATHS = new Set(["/", "/monitor/logs", "/settings/general", "/settings/security", "/settings/core"]);
 export const isPanelPath = (href: string) => PANEL_PATHS.has(href);
 
 /** 页面所属的后端功能模块（overview.features；与 internal/api/overview.Features 对应） */
 const PATH_FEATURE: [prefix: string, feature: string][] = [
+  ["/speedtest", "proxies"],
   ["/proxies/", "proxies"],
   ["/settings/general", "settings"],
   ["/settings/config", "config"],

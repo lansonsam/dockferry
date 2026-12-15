@@ -237,3 +237,31 @@ func TestGroupMembersNormalization(t *testing.T) {
 		t.Fatalf("get members = %v, %v", got.Members, err)
 	}
 }
+
+func TestV8IdentityAndGroupOptions(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	pol := ContainerPolicy{Name: "app", ContainerID: "cid", NetworkID: "nid", Proxied: true, Outbound: "rule"}
+	if _, err := db.SaveContainerPolicy(ctx, pol, "接管"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetContainerPolicy(ctx, "app")
+	if err != nil || got.ContainerID != "cid" || got.NetworkID != "nid" {
+		t.Fatal(got, err)
+	}
+	g := sampleGroup()
+	g.ExcludeFilter = "高倍率"
+	item, _, err := db.CreateGroup(ctx, g)
+	if err != nil || item.ExcludeFilter != g.ExcludeFilter {
+		t.Fatal(err)
+	}
+	for _, m := range g.Members {
+		if ok, err := db.UpdateGroupSelected(ctx, item.ID, m); err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	var epoch string
+	if err := db.QueryRowContext(ctx, db.Rebind("SELECT selection_epoch FROM proxy_groups WHERE id=?"), item.ID).Scan(&epoch); err != nil || epoch == "" {
+		t.Fatal("未更新选择代次", err)
+	}
+}

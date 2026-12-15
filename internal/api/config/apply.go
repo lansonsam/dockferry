@@ -81,10 +81,12 @@ func (m *Module) applyLocked(ctx context.Context, db *store.DB, reason string, s
 	if err != nil {
 		return res, fmt.Errorf("记录应用任务: %w", err)
 	}
-	finishJob := func(status, errText string, toRev sql.NullInt64) {
+	finishJob := func(status, errText string, toRev sql.NullInt64) error {
 		if err := setJobStatus(ctx, db, jobID, status, errText, toRev, true); err != nil {
 			m.logf("config", "更新应用任务 #%d 状态失败: %v", jobID, err)
+			return err
 		}
+		return nil
 	}
 	if err := setJobStatus(ctx, db, jobID, "checking", "", baseRev, false); err != nil {
 		m.logf("config", "更新应用任务 #%d 状态失败: %v", jobID, err)
@@ -131,7 +133,7 @@ func (m *Module) applyLocked(ctx context.Context, db *store.DB, reason string, s
 	}
 
 	// 5b. 成功：提交 config_revisions 并清除草稿（同一事务）。
-	revID, changes, err := commitRevision(ctx, db, compact, draftRev, snapshot, reason, checkOut)
+	revID, changes, err := commitRevision(ctx, db, compact, draftRev, snapshot, reason, checkOut, jobID)
 	if err != nil {
 		// 5c. 内核已在跑新配置但修订没落库：回滚内核，让“活跃配置 == 最新修订”继续成立，
 		// 否则 pending 的基线和重启恢复核对都会失真。回滚失败才标 degraded。
@@ -159,7 +161,6 @@ func (m *Module) applyLocked(ctx context.Context, db *store.DB, reason string, s
 		}
 	}
 
-	finishJob("succeeded", "", sql.NullInt64{Int64: revID, Valid: true})
 	id := fmt.Sprintf("%d", revID)
 	res.OK = true
 	res.SnapshotID = &id

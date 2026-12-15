@@ -7,11 +7,11 @@ package groups
 import (
 	"bytes"
 	"context"
+	"dockferry.local/core/internal/groupfilter"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -49,9 +49,10 @@ type Events interface {
 }
 
 type Module struct {
-	store  Store
-	events Events
-	kernel Kernel
+	SelectionGate sync.Locker
+	store         Store
+	events        Events
+	kernel        Kernel
 }
 
 // New 组装策略组模块。kernel 为 nil（未配置 sing-box）时选择和测速按内核不可用如实报错。
@@ -235,49 +236,32 @@ func (m *Module) kernelReady(w http.ResponseWriter) bool {
 	return false
 }
 
-// effectiveMembers 解析组的生效成员列表：显式成员 + filter 正则命中的启用节点，去重保序。
-// 与配置生成器 internal/api/config/generate.go 的 groupMembers 是同一规则的两份实现
-// （模块不能互相 import；生成器那份工作在行数据上，这份工作在仓库类型上）。
-// 规则保持同步：改一处必须改另一处，否则“面板里能选”和“生成的配置里有”会不一致。
+// 停用节点即使在手选列表中也不在内核出站里，不能按同名子组测速。
 func effectiveMembers(g store.Group, nodes []store.Node) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	add := func(name string) {
-		if name != "" && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
+	disabled := map[string]bool{}
+	enabled := []string{}
+	manual := []string{}
+	for _, n := range nodes {
+		if n.Enabled {
+			enabled = append(enabled, n.Name)
+		} else {
+			disabled[n.Name] = true
 		}
 	}
 	for _, m := range g.Members {
-		add(m)
-	}
-	if g.Filter != "" {
-		if re, err := regexp.Compile("(?i)" + g.Filter); err == nil {
-			for _, n := range nodes {
-				if n.Enabled && re.MatchString(n.Name) {
-					add(n.Name)
-				}
-			}
+		if !disabled[m] {
+			manual = append(manual, m)
 		}
 	}
-	return out
+	return groupfilter.Members(g.Type, g.Filter, g.ExcludeFilter, manual, enabled)
 }
 
 // selectMember 切换 selector 的当前成员：立即生效，不走草稿。
 // 顺序是先内核后落库——内核切换失败就不写 selected，不会出现“数据库已选、内核没变”的假状态
 // （backend-design §5“立即生效操作”）。反过来落库失败时内核已经切了：
-// 如实报错（500），界面上 selected 是旧值但下次应用会按草稿里的 default 重置——
-// 这个窗口和“内核重启后 selector 回落 default”是同一性质，可接受。
+// 数据库失败时返回部分完成状态，不能假定持久缓存中的选择已撤销。
 func (m *Module) selectMember(w http.ResponseWriter, r *http.Request) {
 	if !m.kernelReady(w) {
-		return
-	}
-	g, err := m.store.GetGroup(r.Context(), r.PathValue("id"))
-	if !writeStoreError(w, err) {
-		return
-	}
-	if g.Type != "selector" {
-		httpx.WriteError(w, http.StatusBadRequest, "VALIDATION_FAILED", "只有「节点选择」（selector）类型支持手动选择成员")
 		return
 	}
 	raw, ok := readBody(w, r)
@@ -294,6 +278,18 @@ func (m *Module) selectMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	member := strings.TrimSpace(*body.Member)
+	if m.SelectionGate != nil {
+		m.SelectionGate.Lock()
+		defer m.SelectionGate.Unlock()
+	}
+	g, err := m.store.GetGroup(r.Context(), r.PathValue("id"))
+	if !writeStoreError(w, err) {
+		return
+	}
+	if g.Type != "selector" {
+		httpx.WriteError(w, http.StatusBadRequest, "VALIDATION_FAILED", "只有「节点选择」（selector）类型支持手动选择成员")
+		return
+	}
 	nodes, err := m.store.ListNodes(r.Context())
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL", "读取节点列表失败")
@@ -311,10 +307,12 @@ func (m *Module) selectMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := m.kernel.Select(r.Context(), g.Tag, member); err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "SELECT_FAILED", "切换内核出站失败："+err.Error())
+		httpx.WriteError(w, http.StatusBadGateway, "SELECT_FAILED", "切换内核出站失败，请检查内核运行状态")
 		return
 	}
-	if _, err := m.store.UpdateGroupSelected(r.Context(), g.ID, member); err != nil {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if saved, err := m.store.UpdateGroupSelected(saveCtx, g.ID, member); err != nil || !saved {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL", "内核已切换，但保存选中状态失败")
 		return
 	}
@@ -331,6 +329,22 @@ func (m *Module) delay(w http.ResponseWriter, r *http.Request) {
 	}
 	g, err := m.store.GetGroup(r.Context(), r.PathValue("id"))
 	if !writeStoreError(w, err) {
+		return
+	}
+	testURL, timeoutMs := delaySettings(r.Context(), m.store)
+	testURL, timeoutMs, ok := httpx.ProbeOptions(w, r, testURL, timeoutMs)
+	if !ok {
+		return
+	}
+	// 全局测速直接探测该组的实际出站，避免重复测试整组成员或拿最快成员冒充组延迟。
+	if r.URL.Query().Get("mode") == "outbound" {
+		httpx.ExtendDeadline(w, time.Duration(timeoutMs)*time.Millisecond+10*time.Second)
+		ms, err := m.kernel.Delay(r.Context(), g.Tag, testURL, timeoutMs)
+		var latency *int64
+		if err == nil && ms > 0 {
+			latency = &ms
+		}
+		httpx.WriteJSON(w, 200, []map[string]any{{"id": g.ID, "latency": latency}})
 		return
 	}
 	nodes, err := m.store.ListNodes(r.Context())
@@ -369,7 +383,6 @@ func (m *Module) delay(w http.ResponseWriter, r *http.Request) {
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	testedAt := store.NowMillis()
-	testURL, timeoutMs := delaySettings(r.Context(), m.store)
 	waves := (len(members) + parallel - 1) / parallel
 	budget := time.Duration(waves)*(time.Duration(timeoutMs)*time.Millisecond+5*time.Second) + 10*time.Second
 	httpx.ExtendDeadline(w, budget)
@@ -418,7 +431,7 @@ func toNewGroup(in groupInput) store.NewGroup {
 	tolerance, _ := in.ToleranceMs.Int64()
 	return store.NewGroup{
 		Tag: strings.TrimSpace(in.Tag), Type: in.Type, Members: in.members(),
-		Filter: in.Filter, TestURL: strings.TrimSpace(in.TestURL),
+		Filter: in.Filter, ExcludeFilter: in.ExcludeFilter, TestURL: strings.TrimSpace(in.TestURL),
 		IntervalSec: int(interval), ToleranceMs: int(tolerance),
 	}
 }
@@ -431,15 +444,16 @@ func groupJSON(g store.Group) json.RawMessage {
 		members = []string{}
 	}
 	out, err := json.Marshal(map[string]any{
-		"id":          g.ID,
-		"tag":         g.Tag,
-		"type":        g.Type,
-		"members":     members,
-		"filter":      g.Filter,
-		"testUrl":     g.TestURL,
-		"intervalSec": g.IntervalSec,
-		"toleranceMs": g.ToleranceMs,
-		"selected":    g.Selected,
+		"id":            g.ID,
+		"tag":           g.Tag,
+		"type":          g.Type,
+		"members":       members,
+		"filter":        g.Filter,
+		"excludeFilter": g.ExcludeFilter,
+		"testUrl":       g.TestURL,
+		"intervalSec":   g.IntervalSec,
+		"toleranceMs":   g.ToleranceMs,
+		"selected":      g.Selected,
 	})
 	if err != nil {
 		return json.RawMessage(`{}`)

@@ -44,16 +44,15 @@ func (s *Service) SetProxy(ctx context.Context, id string, enabled bool, outboun
 	if err := s.validOutbound(ctx, outbound); err != nil {
 		return ContainerView{}, 0, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cfg, err := s.networkConfig(ctx)
+	// 按容器互斥：同一容器上的重命名 / 重建（DNS 注入）与加入 / 移出网络不能同时进行。
+	s.networkMu.RLock()
+	defer s.networkMu.RUnlock()
+	d, unlock, err := s.resolveLocked(ctx, id)
 	if err != nil {
 		return ContainerView{}, 0, err
 	}
-	d, err := s.docker.Inspect(ctx, id)
-	if errors.Is(err, docker.ErrNotFound) {
-		return ContainerView{}, 0, fail(ErrNotFound, "容器不存在")
-	}
+	defer unlock()
+	cfg, err := s.networkConfig(ctx)
 	if err != nil {
 		return ContainerView{}, 0, err
 	}
@@ -71,53 +70,47 @@ func (s *Service) SetProxy(ctx context.Context, id string, enabled bool, outboun
 	}
 	pol.Name = d.Name
 	ep, connected := d.NetworkSettings.Networks[cfg.Name]
+	verb := "加入"
 	if enabled {
-		n, err := s.docker.Network(ctx, cfg.Name)
-		if errors.Is(err, docker.ErrNotFound) {
-			return ContainerView{}, 0, fail(ErrConflict, "代理网络 %s 不存在，请先在网络页创建或修复", cfg.Name)
-		}
+		// 只在分配时读取最新网络占用并预留，慢速接入、核验和保存均在锁外完成。
+		n, ip, release, err := s.reserveAddress(ctx, cfg, pol, ep, connected)
 		if err != nil {
 			return ContainerView{}, 0, err
 		}
-		if !n.Managed() {
-			return ContainerView{}, 0, fail(ErrConflict, "网络 %s 不是 DockFerry 创建的", cfg.Name)
-		}
-		ip := ep.StaticIP()
+		defer release()
 		if !connected {
-			if ip, err = s.allocate(ctx, cfg, n, pol); err != nil {
-				return ContainerView{}, 0, err
-			}
 			if err := s.docker.Connect(ctx, cfg.Name, d.ID, ip, cfg.GwPriority); err != nil {
-				return ContainerView{}, 0, fmt.Errorf("加入代理网络失败: %w", err)
+				return ContainerView{}, 0, fail(ErrDocker, "加入代理网络失败")
 			}
-			// 核对实际状态再报成功
-			chk, err := s.docker.Inspect(ctx, d.ID)
+			chk, e := s.docker.Inspect(ctx, d.ID)
 			got, ok := chk.NetworkSettings.Networks[cfg.Name]
-			if err != nil || !ok || got.StaticIP() != ip {
-				return ContainerView{}, 0, fmt.Errorf("加入代理网络后核对失败（期望地址 %s）", ip)
+			if e != nil || !ok || got.StaticIP() != ip || got.NetworkID != n.ID {
+				return ContainerView{}, 0, fail(ErrConflict, "加入后网络身份或地址不符")
 			}
 		}
+		pol.ContainerID, pol.NetworkID = d.ID, n.ID
 		pol.Proxied, pol.IP = true, ip
 	} else {
+		verb = "移出"
 		if connected {
-			if err := s.docker.Disconnect(ctx, cfg.Name, d.ID); err != nil {
-				return ContainerView{}, 0, fmt.Errorf("移出代理网络失败: %w", err)
+			n, e := s.docker.Network(ctx, cfg.Name)
+			if e != nil || !n.Managed() || n.ID == "" || ep.NetworkID != n.ID {
+				return ContainerView{}, 0, fail(ErrConflict, "无法确认受管网络身份")
 			}
-			chk, err := s.docker.Inspect(ctx, d.ID)
-			if _, still := chk.NetworkSettings.Networks[cfg.Name]; err != nil || still {
-				return ContainerView{}, 0, errors.New("移出代理网络后核对失败：容器仍在网络里")
+			if err := s.docker.Disconnect(ctx, cfg.Name, d.ID); err != nil {
+				return ContainerView{}, 0, fail(ErrDocker, "移出代理网络失败")
+			}
+			chk, e := s.docker.Inspect(ctx, d.ID)
+			if _, still := chk.NetworkSettings.Networks[cfg.Name]; e != nil || still {
+				return ContainerView{}, 0, fail(ErrConflict, "无法确认已移出代理网络")
 			}
 		}
-		pol.Proxied = false // 保留 IP：再次加入时用回同一个地址
+		pol.Proxied = false
 	}
 	pol.Outbound = outbound
-	verb := "加入"
-	if !enabled {
-		verb = "移出"
-	}
 	rev, err := st.SaveContainerPolicy(ctx, pol, fmt.Sprintf("容器 %s %s代理网络，出站 %s", d.Name, verb, outboundLabel(outbound)))
 	if err != nil {
-		return ContainerView{}, 0, fmt.Errorf("容器已%s代理网络，但保存策略失败: %w", verb, err)
+		return ContainerView{}, 0, fail(ErrDocker, "容器已%s代理网络，但保存策略失败", verb)
 	}
 	if rev > 0 && s.events != nil {
 		s.events.Publish(eventbus.DraftChanged, map[string]any{"revision": rev})
@@ -155,6 +148,11 @@ func (s *Service) allocate(ctx context.Context, cfg NetworkConfig, n docker.Netw
 		return "", err
 	}
 	used := map[netip.Addr]string{}
+	for ip, owner := range s.reserved {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			used[a] = owner
+		}
+	}
 	if gw, err := netip.ParseAddr(cfg.Gateway); err == nil {
 		used[gw] = "网关"
 	}
@@ -184,4 +182,28 @@ func (s *Service) allocate(ctx context.Context, cfg NetworkConfig, n docker.Netw
 		}
 	}
 	return "", fail(ErrConflict, "代理网络 %s 的地址已用完", cfg.Subnet)
+}
+
+func (s *Service) reserveAddress(ctx context.Context, cfg NetworkConfig, pol store.ContainerPolicy, ep docker.Endpoint, connected bool) (docker.Network, string, func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, err := s.docker.Network(ctx, cfg.Name)
+	if err != nil || !n.Managed() || n.ID == "" || connected && ep.NetworkID != n.ID {
+		return n, "", nil, fail(ErrConflict, "代理网络不存在或身份不符")
+	}
+	ip := ep.StaticIP()
+	if !connected {
+		ip, err = s.allocate(ctx, cfg, n, pol)
+		if err != nil {
+			return n, "", nil, err
+		}
+	}
+	if ip == "" || s.reserved[ip] != "" {
+		return n, "", nil, fail(ErrConflict, "代理地址为空或正在使用")
+	}
+	if s.reserved == nil {
+		s.reserved = map[string]string{}
+	}
+	s.reserved[ip] = pol.Name
+	return n, ip, func() { s.mu.Lock(); delete(s.reserved, ip); s.mu.Unlock() }, nil
 }

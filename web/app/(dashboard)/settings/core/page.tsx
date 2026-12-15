@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { CorePage } from "@/components/settings/core-page";
-
-export const metadata: Metadata = { title: "内核管理" };
+import { redirect } from "next/navigation";
 
 export default function CoreRoute() {
-  return (
-    <CorePage />
-  );
+  redirect("/settings/general?tab=core");
 }

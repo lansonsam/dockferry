@@ -13,6 +13,8 @@ type UiState = {
   setWsStatus: (s: WsStatus) => void;
   nodeView: "card" | "table";
   setNodeView: (v: "card" | "table") => void;
+  containerView: "canvas" | "table";
+  setContainerView: (v: "canvas" | "table") => void;
 };
 
 export const useUiStore = create<UiState>()(
@@ -24,7 +26,9 @@ export const useUiStore = create<UiState>()(
       setWsStatus: (wsStatus) => set({ wsStatus }),
       nodeView: "card",
       setNodeView: (nodeView) => set({ nodeView }),
+      containerView: "canvas",
+      setContainerView: (containerView) => set({ containerView }),
     }),
-    { name: "dockferry-ui", partialize: (s) => ({ nodeView: s.nodeView }) },
+    { name: "dockferry-ui", partialize: (s) => ({ nodeView: s.nodeView, containerView: s.containerView }) },
   ),
 );

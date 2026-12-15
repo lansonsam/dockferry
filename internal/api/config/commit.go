@@ -12,7 +12,7 @@ import (
 )
 
 // commitRevision 只负责数据库事务。内核已重载，任何错误都必须交回应用流程触发回滚。
-func commitRevision(ctx context.Context, db *store.DB, compact []byte, draftRev int64, snapshot map[string]any, reason, checkOut string) (revID, changes int64, err error) {
+func commitRevision(ctx context.Context, db *store.DB, compact []byte, draftRev int64, snapshot map[string]any, reason, checkOut string, jobID int64) (revID, changes int64, err error) {
 	sum := sha256.Sum256(compact)
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
 		// 用条件 UPDATE 锁住目标草稿修订；并发写入发生后整个提交必须回滚。
@@ -62,6 +62,14 @@ func commitRevision(ctx context.Context, db *store.DB, compact []byte, draftRev 
 		if _, err := tx.ExecContext(ctx, db.Rebind(
 			`UPDATE draft_state SET base_revision = ?, updated_at = ? WHERE id = 1`), revID, store.NowMillis()); err != nil {
 			return err
+		}
+		// 成功终态与修订同事务提交，写入失败由调用方回滚内核。
+		result, err = tx.ExecContext(ctx, db.Rebind("UPDATE apply_jobs SET status = ?, error = ?, to_revision = ?, finished_at = ? WHERE id = ?"), "succeeded", "", revID, store.NowMillis(), jobID)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("应用任务终态写入失败")
 		}
 		return nil
 	})

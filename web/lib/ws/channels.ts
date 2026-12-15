@@ -4,22 +4,44 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { connectionsSnapshotSchema, logLineSchema, systemEventSchema, trafficTickSchema, type ConnectionsSnapshot, type SystemEvent, type TrafficTick } from "@/schemas/monitor";
 import { dnsLogSchema } from "@/schemas/dns";
+import { trafficApi } from "@/lib/api/system";
+import { mergeFrames, padPoints } from "./live-frames";
 import { useChannel, type ChannelStatus } from "./use-websocket";
 
-const logBatch = z.union([z.array(logLineSchema), logLineSchema.transform((l) => [l])]);
+// 逐条容错解析批次：即使某条未知字段或异常行出现，也不会导致整批日志被静默丢弃。
+const logBatch = z.union([z.array(z.unknown()), z.unknown().transform((x) => [x])]).transform((arr) => {
+  const out: z.output<typeof logLineSchema>[] = [];
+  for (const item of arr) {
+    const r = logLineSchema.safeParse(item);
+    if (r.success) out.push(r.data);
+  }
+  return out;
+});
 const dnsBatch = z.union([z.array(dnsLogSchema), dnsLogSchema.transform((l) => [l])]);
 
 export type TrafficPoint = TrafficTick & { t: number };
 
-/** /ws/traffic：保留最近 60 个点 */
+/**
+ * /ws/traffic + /api/v1/traffic/live：
+ * 挂载或切换时间窗口时先从后端后台常驻环形缓冲恢复最近 maxPoints 秒的真实曲线，
+ * 再续接 /ws/traffic 每秒推送，避免关闭/刷新网页后图表归零。
+ */
 export function useTrafficStream(maxPoints = 60) {
-  const [points, setPoints] = useState<TrafficPoint[]>(() =>
-    Array.from({ length: maxPoints }, (_, i) => ({ t: Date.now() - (maxPoints - i) * 1000, up: 0, down: 0 })),
-  );
-  useChannel("traffic", trafficTickSchema, (tick) =>
-    setPoints((p) => [...p.slice(-(maxPoints - 1)), { ...tick, t: Date.now() }]),
-  );
-  return points;
+  const [frames, setFrames] = useState<{ real: TrafficPoint[]; receivedAt: number }>({ real: [], receivedAt: 0 });
+  const merge = useCallback((incoming: TrafficPoint[], live: boolean) => {
+    if (!incoming.length) return;
+    const receivedAt = Date.now();
+    setFrames((prev) => mergeFrames(prev, incoming, live, maxPoints, receivedAt));
+  }, [maxPoints]);
+  useEffect(() => {
+    let cancelled = false;
+    void trafficApi.live(maxPoints).then((res) => {
+      if (!cancelled) merge(res.points, false);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [maxPoints, merge]);
+  useChannel("traffic", trafficTickSchema, (tick) => merge([tick], true));
+  return { points: padPoints(frames.real, maxPoints), receivedAt: frames.receivedAt };
 }
 
 /** /ws/connections：全量快照 */

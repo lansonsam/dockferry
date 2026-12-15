@@ -15,6 +15,13 @@ import (
 func verifySchema(t *testing.T, db *DB) {
 	t.Helper()
 	ctx := context.Background()
+	for _, query := range []string{"SELECT container_id,network_id FROM container_policies WHERE 1=0", "SELECT exclude_filter,selection_epoch FROM proxy_groups WHERE 1=0"} {
+		rows, err := db.QueryContext(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+	}
 	for _, table := range Tables {
 		var n int
 		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {

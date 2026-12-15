@@ -139,7 +139,7 @@ func claimSetup(t *testing.T, base string) string {
 	resp := post(t, base+"/api/v1/setup/claim", "", "")
 	defer resp.Body.Close()
 	for _, c := range resp.Cookies() {
-		if c.Name == "dockferry_setup" && c.HttpOnly && c.SameSite == http.SameSiteStrictMode && c.Path == "/api/v1/setup" && c.MaxAge > 0 && c.Value != "" {
+		if c.Name == "dockferry_setup" && c.HttpOnly && c.SameSite == http.SameSiteStrictMode && c.Path == "/api/v1" && c.MaxAge > 0 && c.Value != "" {
 			return c.Name + "=" + c.Value
 		}
 	}
@@ -149,7 +149,7 @@ func claimSetup(t *testing.T, base string) string {
 
 func submitSetup(t *testing.T, base, body, credential string) *http.Response {
 	t.Helper()
-	return requestCookies(t, http.MethodPost, base+"/api/v1/setup/complete", body, credential)
+	return requestCookies(t, http.MethodPost, base+"/api/v1/setup/admin", body, credential)
 }
 
 // setupAdmin completes initialisation and returns a session cookie.
@@ -347,7 +347,7 @@ func TestSetupCompleteConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/setup/complete",
+			req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/setup/admin",
 				strings.NewReader(`{"password":"a-good-password"}`))
 			if err != nil {
 				return
@@ -379,7 +379,7 @@ func TestSetupCompleteConcurrent(t *testing.T) {
 		t.Fatalf("got %d ok / %d conflict, want 1 / %d", ok, conflict, n-1)
 	}
 	// A second sequential attempt is also rejected.
-	errorCode(t, post(t, srv.URL+"/api/v1/setup/complete", `{"password":"a-good-password"}`, ""),
+	errorCode(t, post(t, srv.URL+"/api/v1/setup/admin", `{"password":"a-good-password"}`, ""),
 		http.StatusConflict, "ALREADY_INITIALIZED")
 }
 
@@ -406,7 +406,7 @@ func TestSessionCookieAttributes(t *testing.T) {
 	// HTTPS origin sets Secure.
 	secure := newTestPanel(t, "https://panel.example", t.TempDir())
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/setup/complete", strings.NewReader(`{"password":"a-good-password"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/setup/admin", strings.NewReader(`{"password":"a-good-password"}`))
 	req.Header.Set("Origin", "https://panel.example")
 	req.Header.Set("Content-Type", "application/json")
 	claim := httptest.NewRequest(http.MethodPost, "/api/v1/setup/claim", nil)

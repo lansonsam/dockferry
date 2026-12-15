@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { okSchema, type ProxyMode } from "@/schemas/common";
-import { trafficHistorySchema, type TrafficGroupBy, type TrafficRange } from "@/schemas/monitor";
+import { trafficHistorySchema, trafficLiveSchema, type TrafficGroupBy, type TrafficRange } from "@/schemas/monitor";
 import {
   accessControlSchema,
   applyResultSchema,
@@ -40,6 +40,7 @@ export const connectionsApi = {
 };
 
 export const trafficApi = {
+  live: (window = 60) => request(trafficLiveSchema, "GET", `/traffic/live${qs({ window })}`),
   history: (range: TrafficRange, groupBy: TrafficGroupBy) =>
     request(trafficHistorySchema, "GET", `/traffic/history${qs({ range, groupBy })}`),
 };

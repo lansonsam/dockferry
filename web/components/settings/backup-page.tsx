@@ -19,7 +19,7 @@ import { qk } from "@/lib/query-keys";
 import type { Snapshot } from "@/schemas/system";
 import { downloadText, formatBytes, formatDateTime, formatRelative } from "@/lib/utils";
 
-export function BackupPage() {
+export function BackupPage({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const snaps = useQuery({ queryKey: qk.snapshots.list(), queryFn: snapshotsApi.list });
   const [reason, setReason] = useState("");
@@ -66,7 +66,7 @@ export function BackupPage() {
 
   return (
     <>
-      <PageHeader title="备份与恢复" description="每次应用前自动快照，可对比和回滚" />
+      {!embedded && <PageHeader title="备份与恢复" description="每次应用前自动快照，可对比和回滚" />}
       <div className="mb-4 grid gap-5 lg:grid-cols-2">
         <Section title="导出 / 导入">
           <div className="flex flex-wrap gap-2">

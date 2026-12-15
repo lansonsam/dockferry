@@ -1,7 +1,12 @@
 import { z } from "zod";
 
-export const trafficTickSchema = z.object({ up: z.number(), down: z.number() });
+/** /ws/traffic 推送帧：携带服务端毫秒时间戳 t（客户端按它去重合并，不信任本地到达时间）。 */
+export const trafficTickSchema = z.object({ t: z.number(), up: z.number(), down: z.number() });
 export type TrafficTick = z.infer<typeof trafficTickSchema>;
+
+export const trafficLivePointSchema = z.object({ t: z.number(), up: z.number(), down: z.number() });
+export const trafficLiveSchema = z.object({ points: z.array(trafficLivePointSchema) });
+export type TrafficLivePoint = z.infer<typeof trafficLivePointSchema>;
 
 export const connectionSchema = z.object({
   id: z.string(),
@@ -27,13 +32,15 @@ export const connectionsSnapshotSchema = z.object({
 });
 export type ConnectionsSnapshot = z.infer<typeof connectionsSnapshotSchema>;
 
+export const KNOWN_LOG_SOURCES = ["sing-box", "core", "access", "gateway", "dns"] as const;
+export type KnownLogSource = (typeof KNOWN_LOG_SOURCES)[number];
 export const logLevelSchema = z.enum(["debug", "info", "warn", "error"]);
 export type LogLevel = z.infer<typeof logLevelSchema>;
 export const logLineSchema = z.object({
   id: z.string(),
   time: z.number(),
   level: logLevelSchema,
-  source: z.enum(["sing-box", "core"]),
+  source: z.string().min(1),
   message: z.string(),
 });
 export type LogLine = z.infer<typeof logLineSchema>;

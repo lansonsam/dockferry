@@ -3,14 +3,14 @@
 // 依赖：Admin（session.Store）、Database（store.Manager）、Logger、Gateway（容器分流编排，可为 nil）。
 //
 // status.panelOnly：宿主机支持容器分流（Linux + Docker socket）时为 false，前端走完整向导：
-// 先用 complete 创建管理员（同时登录），之后的环境检查、网络、节点、DNS、容器都走登录后的普通接口。
-// 所以 check / network 仍要求登录，不需要在初始化前开放任何探测宿主机或改动 Docker 的接口。
+// 创建管理员后用受限的向导凭证执行配置，最终提交成功后才签发面板会话。
 package setup
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,12 +23,16 @@ import (
 // Admin 是本模块需要的管理员能力。
 type Admin interface {
 	Initialized() bool
-	Setup(w http.ResponseWriter, r *http.Request, password string) error
+	SetupPending() bool
+	CreateAdmin(w http.ResponseWriter, r *http.Request, password string, pending bool) error
+	VerifySetup(password string) error
+	FinishSetup(w http.ResponseWriter, r *http.Request) error
 }
 
 // Database 是本模块需要的数据库能力。
 type Database interface {
 	Status() store.Status
+	SetupReady(context.Context, string) (bool, error)
 	Install(ctx context.Context, choice *store.Config) (*store.Pending, error)
 }
 
@@ -53,17 +57,18 @@ type Kernel interface {
 }
 
 type Module struct {
-	features func() []string
-	version  string
-	admin    Admin
-	db       Database
-	log      Logger
-	gw       Gateway
-	kernel   Kernel
-	ports    Ports
-	secure   bool
-	lease    setupLease
-	mu       sync.Mutex // 串行化初始化：数据库和密码要么都生效，要么都不生效
+	CompletionGate sync.Locker
+	features       func() []string
+	version        string
+	admin          Admin
+	db             Database
+	log            Logger
+	gw             Gateway
+	kernel         Kernel
+	ports          Ports
+	secure         bool
+	lease          setupLease
+	mu             sync.Mutex // 串行化初始化：数据库和密码要么都生效，要么都不生效
 }
 
 func New(version string, admin Admin, db Database, log Logger, gw Gateway, kernel Kernel, ports Ports, secure bool, features func() []string) *Module {
@@ -76,6 +81,8 @@ func (m *Module) Mount(r *httpx.Router) {
 	r.Public("GET /api/v1/setup/status", m.status)
 	// 首次运行还没有管理员会话，claim 和 complete 用独立的短期凭证绑定浏览器。
 	r.Public("POST /api/v1/setup/claim", m.claim)
+	// 管理员创建、凭据恢复和最终提交由初始化凭证保护，此前没有正式会话。
+	r.Public("POST /api/v1/setup/admin", m.createAdmin)
 	r.Public("POST /api/v1/setup/complete", m.complete)
 	r.Handle("POST /api/v1/setup/check", m.check)     // 环境检查：Docker socket、nftables、TPROXY、sing-box、转发、Tailscale、子网
 	r.Handle("POST /api/v1/setup/network", m.network) // 一键创建代理网络
@@ -143,21 +150,28 @@ func writeGatewayErr(w http.ResponseWriter, err error) {
 	}
 }
 
-func (m *Module) status(w http.ResponseWriter, _ *http.Request) {
-	initialized := m.admin.Initialized()
+func (m *Module) status(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writeStatus(w, r)
+}
+
+func (m *Module) writeStatus(w http.ResponseWriter, r *http.Request) {
+	pending := m.admin.SetupPending()
+	initialized := m.admin.Initialized() && !pending
 	features := []string{}
 	if initialized && m.features != nil {
 		features = m.features()
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"initialized": initialized, "hasPassword": initialized, "version": m.version, "panelOnly": m.gw == nil || m.gw.Supported() != nil,
+		"initialized": initialized, "hasPassword": m.admin.Initialized(), "setupAuthorized": pending && m.lease.matches(r, time.Now()), "version": m.version, "panelOnly": !pending && (m.gw == nil || m.gw.Supported() != nil),
 		"database": m.db.Status(), "features": features,
 	})
 }
 
-// complete 请求体：{password, database?: {driver: "sqlite"|"postgres", dsn?}}。
+// createAdmin 请求体：{password, database?: {driver: "sqlite"|"postgres", dsn?}}。
 // 不传 database 时使用环境变量指定的数据库，否则默认 SQLite。
-func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
+func (m *Module) createAdmin(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Password string        `json:"password"`
 		Database *store.Config `json:"database"`
@@ -169,6 +183,20 @@ func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.admin.SetupPending() {
+		// 过期或重启后必须验证原密码。不能重新安装数据库或覆盖原管理员。
+		now := time.Now()
+		if now.Before(m.lease.expires) && !m.lease.authorize(w, r, now) {
+			return
+		}
+		if err := m.admin.VerifySetup(input.Password); err != nil {
+			session.WriteError(w, err)
+			return
+		}
+		m.issue(w, now)
+		httpx.WriteJSON(w, 200, map[string]bool{"ok": true, "initialized": false})
+		return
+	}
 	if m.admin.Initialized() {
 		session.WriteError(w, session.ErrAlreadyInitialized)
 		return
@@ -206,13 +234,75 @@ func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "无法保存数据库配置")
 		return
 	}
-	if err := m.admin.Setup(w, r, input.Password); err != nil {
+	pendingWizard := m.gw != nil && m.gw.Supported() == nil
+	if err := m.admin.CreateAdmin(w, r, input.Password, pendingWizard); err != nil {
 		pending.Rollback()
 		session.WriteError(w, err)
 		return
 	}
-	m.lease = setupLease{}
-	m.setLeaseCookie(w, "", -1)
-	m.log.Info("core", "管理员初始化完成，数据库："+string(m.db.Status().Driver))
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "nodesAdded": 0, "containersJoined": 0, "snapshotId": nil})
+	if pendingWizard {
+		m.issue(w, time.Now())
+	} else {
+		m.release(w)
+	}
+	m.log.Info("core", "管理员已创建，数据库："+string(m.db.Status().Driver))
+	httpx.WriteJSON(w, 200, map[string]bool{"ok": true, "initialized": !pendingWizard})
+}
+
+func (m *Module) complete(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		SnapshotID string `json:"snapshotId"`
+	}
+	if !httpx.ReadJSON(w, r, &input) {
+		return
+	}
+	// 先读完请求并检查租约，避免慢客户端或未授权请求独占提交边界。
+	m.mu.Lock()
+	pending := m.admin.SetupPending()
+	allowed := pending && m.lease.authorize(w, r, time.Now())
+	m.mu.Unlock()
+	if !pending {
+		session.WriteError(w, session.ErrNotInitialized)
+		return
+	}
+	if !allowed {
+		return
+	}
+	if m.CompletionGate != nil {
+		m.CompletionGate.Lock()
+		defer m.CompletionGate.Unlock()
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.admin.SetupPending() {
+		session.WriteError(w, session.ErrNotInitialized)
+		return
+	}
+	if !m.lease.authorize(w, r, time.Now()) {
+		return
+	}
+	id, err := strconv.ParseInt(input.SnapshotID, 10, 64)
+	if err != nil || id <= 0 {
+		httpx.WriteError(w, 409, "SETUP_NOT_READY", "请先成功应用网关配置")
+		return
+	}
+	ready, err := m.db.SetupReady(r.Context(), input.SnapshotID)
+	if err != nil {
+		httpx.WriteError(w, 500, "STORAGE_ERROR", "无法确认配置应用状态")
+		return
+	}
+	if !ready {
+		httpx.WriteError(w, 409, "SETUP_NOT_READY", "配置尚未成功应用或仍有未应用的改动")
+		return
+	}
+	if err := m.admin.FinishSetup(w, r); err != nil {
+		session.WriteError(w, err)
+		return
+	}
+	m.release(w)
+	m.log.Info("core", "网关初始化完成")
+	httpx.WriteJSON(w, 200, map[string]bool{"ok": true, "initialized": true})
 }

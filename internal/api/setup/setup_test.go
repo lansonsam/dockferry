@@ -17,8 +17,12 @@ import (
 
 type fakeAdmin struct{}
 
-func (fakeAdmin) Initialized() bool                                      { return false }
-func (fakeAdmin) Setup(http.ResponseWriter, *http.Request, string) error { return nil }
+func (fakeAdmin) Initialized() bool                                                  { return false }
+func (fakeAdmin) CreateAdmin(http.ResponseWriter, *http.Request, string, bool) error { return nil }
+func (fakeAdmin) SetupPending() bool                                                 { return false }
+func (fakeAdmin) VerifySetup(string) error                                           { return nil }
+func (fakeAdmin) FinishSetup(http.ResponseWriter, *http.Request) error               { return nil }
+func (fakeDB) SetupReady(context.Context, string) (bool, error)                      { return false, nil }
 
 type fakeDB struct{}
 
@@ -60,6 +64,97 @@ func TestStatusPanelOnly(t *testing.T) {
 			t.Errorf("%s: panelOnly = %v，期望 %v", c.name, body.PanelOnly, c.want)
 		}
 	}
+}
+
+// AllowWizard 白名单表驱动正反例：只有列出的「方法 + 路由模板」在 pending 且 lease 有效时放行。
+func TestAllowWizardTable(t *testing.T) {
+	admin := &pendingAdmin{pending: true}
+	m := New("test", admin, fakeDB{}, nil, nil, nil, nil, false, nil)
+	rec := httptest.NewRecorder()
+	m.issue(rec, time.Now())
+	var cookie string
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == leaseCookie {
+			cookie = c.Value
+		}
+	}
+	if cookie == "" {
+		t.Fatal("issue 未签发凭证 cookie")
+	}
+	req := func(pattern string, withCookie bool) *http.Request {
+		r := httptest.NewRequest(methodOf(pattern), "/", nil)
+		r.Pattern = pattern
+		if withCookie {
+			r.AddCookie(&http.Cookie{Name: leaseCookie, Value: cookie})
+		}
+		return r
+	}
+	allowed := []string{
+		"POST /api/v1/setup/check", "POST /api/v1/setup/network",
+		"GET /api/v1/containers", "PUT /api/v1/containers/{id}/proxy",
+		"GET /api/v1/nodes", "POST /api/v1/nodes/import",
+		"POST /api/v1/setup/subscription",
+		"GET /api/v1/groups", "POST /api/v1/groups", "GET /api/v1/rules", "POST /api/v1/rules",
+		"GET /api/v1/rulesets", "POST /api/v1/rulesets", "POST /api/v1/rulesets/{id}/refresh",
+		"GET /api/v1/dns/servers", "POST /api/v1/dns/servers", "GET /api/v1/dns/rules", "POST /api/v1/dns/rules",
+		"GET /api/v1/dns/config", "PATCH /api/v1/dns/config", "GET /api/v1/dns/filters", "POST /api/v1/dns/filters", "POST /api/v1/dns/filters/{id}/refresh",
+		"GET /api/v1/config/pending", "POST /api/v1/config/apply",
+	}
+	for _, p := range allowed {
+		if !m.Allows(p) {
+			t.Errorf("Allows 白名单路由应为 true: %s", p)
+		}
+		if !m.AllowWizard(req(p, true)) {
+			t.Errorf("白名单路由应放行: %s", p)
+		}
+		if m.AllowWizard(req(p, false)) {
+			t.Errorf("缺少凭证不应放行: %s", p)
+		}
+	}
+	// 不在白名单的路由 / 错误方法：拒绝
+	denied := []string{
+		"GET /api/v1/setup/status", "POST /api/v1/setup/claim", "POST /api/v1/setup/complete",
+		"POST /api/v1/setup/admin", "DELETE /api/v1/containers/{id}", "POST /api/v1/containers/{id}/restart",
+		"POST /api/v1/containers/{id}/dns/inject", "GET /api/v1/config/current", "DELETE /api/v1/config/pending",
+		"GET /api/v1/auth/me", "POST /api/v1/auth/login", "DELETE /api/v1/nodes/{id}",
+		"POST /api/v1/subscriptions", "POST /api/v1/subscriptions/{id}/refresh", "PATCH /api/v1/subscriptions/{id}", "GET /api/v1/subscriptions", "DELETE /api/v1/dns/rules/{id}",
+	}
+	for _, p := range denied {
+		if m.Allows(p) {
+			t.Errorf("Allows 非白名单路由应为 false: %s", p)
+		}
+		if m.AllowWizard(req(p, true)) {
+			t.Errorf("非白名单路由不应放行: %s", p)
+		}
+	}
+	// 方法不匹配（GET 变成 POST）：拒绝
+	if m.AllowWizard(req("PUT /api/v1/nodes", true)) {
+		t.Error("方法不匹配不应放行")
+	}
+	// 非 pending 阶段（已完成初始化）：全部拒绝
+	admin.pending = false
+	for _, p := range allowed {
+		if m.AllowWizard(req(p, true)) {
+			t.Errorf("非初始化阶段不应放行: %s", p)
+		}
+	}
+}
+
+// pendingAdmin 是 SetupPending 可切换的 fakeAdmin。
+type pendingAdmin struct {
+	fakeAdmin
+	pending bool
+}
+
+func (a *pendingAdmin) SetupPending() bool { return a.pending }
+
+func methodOf(pattern string) string {
+	for i, r := range pattern {
+		if r == ' ' {
+			return pattern[:i]
+		}
+	}
+	return "GET"
 }
 
 func TestClaimExclusiveAndExpiry(t *testing.T) {

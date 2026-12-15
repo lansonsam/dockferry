@@ -1,5 +1,7 @@
 "use client";
 
+import { useSpeed } from "@/components/common/speed-progress";
+
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -18,7 +20,6 @@ import {
 import { useUiStore } from "@/stores/ui-store";
 import { useContainers, useFeatures, useGatewayAvailable, useNodes } from "@/hooks/queries";
 import { useHotkeys } from "@/hooks/use-hotkeys";
-import { nodesApi } from "@/lib/api/proxies";
 import { configApi, overviewApi } from "@/lib/api/system";
 import { qk } from "@/lib/query-keys";
 import type { ProxyMode } from "@/schemas/common";
@@ -59,6 +60,7 @@ function PanelCommands() {
 }
 
 function GatewayCommands() {
+  const { test } = useSpeed();
   const router = useRouter();
   const qc = useQueryClient();
   const open = useUiStore((s) => s.commandOpen);
@@ -105,13 +107,10 @@ function GatewayCommands() {
         <CommandEmpty>没有匹配的结果</CommandEmpty>
         <CommandGroup heading="快速操作">
           <CommandItem
-            onSelect={() =>
-              run("批量测速", async () => {
-                const ids = (nodes ?? []).filter((n) => n.enabled).map((n) => n.id);
-                await nodesApi.delay(ids);
-                await qc.invalidateQueries({ queryKey: qk.nodes.all });
-              })
-            }
+            onSelect={() => {
+              setOpen(false);
+              void test((nodes ?? []).filter((n) => n.enabled).map((n) => n.id));
+            }}
           >
             <Zap /> 测速全部节点
           </CommandItem>
@@ -174,7 +173,7 @@ function GatewayCommands() {
           ))}
         </CommandGroup>
         <CommandGroup heading="域名">
-          <CommandItem value="domain dns 查询日志 搜索域名" onSelect={() => go("/dns/logs")}>
+          <CommandItem value="domain dns 查询日志 搜索域名" onSelect={() => go("/monitor/logs?tab=dns")}>
             <Gauge /> 在 DNS 查询日志中搜索域名
           </CommandItem>
           <CommandItem value="domain rule test 规则测试" onSelect={() => go("/proxies/rules#tester")}>

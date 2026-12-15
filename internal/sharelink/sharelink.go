@@ -163,21 +163,96 @@ func boolean(m map[string]any, key string) bool {
 }
 
 // regionGuess 按节点名猜地区代码（订阅节点通常不带地区，界面按代码显示国旗）。
+// 先尝试直接解析国旗 Emoji（U+1F1E6..U+1F1FF 对），再回落到国家/城市关键词。
 var regionGuess = []struct {
 	re   *regexp.Regexp
 	code string
 }{
-	{regexp.MustCompile(`(?i)香港|HK|Hong`), "HK"},
-	{regexp.MustCompile(`(?i)日本|JP|Tokyo|东京|大阪`), "JP"},
-	{regexp.MustCompile(`(?i)新加坡|SG|狮城`), "SG"},
-	{regexp.MustCompile(`(?i)台湾|TW`), "TW"},
-	{regexp.MustCompile(`(?i)美国|US|洛杉矶|圣何塞`), "US"},
-	{regexp.MustCompile(`(?i)韩国|KR|首尔`), "KR"},
-	{regexp.MustCompile(`(?i)德国|DE`), "DE"},
-	{regexp.MustCompile(`(?i)英国|UK|GB|伦敦`), "GB"},
+	{regexp.MustCompile(`(?i)香港|Hong\s*Kong|(?:^|[^a-z])HK(?:$|[^a-z])`), "HK"},
+	{regexp.MustCompile(`(?i)台湾|台灣|台北|高雄|Taiwan|Taipei|(?:^|[^a-z])TW(?:$|[^a-z])`), "TW"},
+	{regexp.MustCompile(`(?i)澳门|澳門|Macau|Macao|(?:^|[^a-z])MO(?:$|[^a-z])`), "MO"},
+	{regexp.MustCompile(`(?i)日本|东京|東京|大阪|名古屋|福冈|北海道|Japan|Tokyo|Osaka|(?:^|[^a-z])JP(?:$|[^a-z])`), "JP"},
+	{regexp.MustCompile(`(?i)新加坡|狮城|獅城|Singapore|(?:^|[^a-z])SG(?:$|[^a-z])`), "SG"},
+	{regexp.MustCompile(`(?i)美国|美國|洛杉矶|圣何塞|硅谷|西雅图|纽约|达拉斯|芝加哥|迈阿密|凤凰城|波特兰|亚特兰大|United\s*States|America|Los\s*Angeles|San\s*Jose|Seattle|New\s*York|Dallas|(?:^|[^a-z])US(?:$|[^a-z])`), "US"},
+	{regexp.MustCompile(`(?i)韩国|韓國|首尔|首爾|釜山|春川|Korea|Seoul|(?:^|[^a-z])KR(?:$|[^a-z])`), "KR"},
+	{regexp.MustCompile(`(?i)德国|德國|法兰克福|柏林|慕尼黑|Germany|Frankfurt|(?:^|[^a-z])DE(?:$|[^a-z])`), "DE"},
+	{regexp.MustCompile(`(?i)英国|英國|伦敦|倫敦|曼彻斯特|United\s*Kingdom|Britain|London|(?:^|[^a-z])(?:UK|GB)(?:$|[^a-z])`), "GB"},
+	{regexp.MustCompile(`(?i)法国|法國|巴黎|马赛|France|Paris|(?:^|[^a-z])FR(?:$|[^a-z])`), "FR"},
+	{regexp.MustCompile(`(?i)荷兰|荷蘭|阿姆斯特丹|Netherlands|Amsterdam|(?:^|[^a-z])NL(?:$|[^a-z])`), "NL"},
+	{regexp.MustCompile(`(?i)加拿大|多伦多|温哥华|蒙特利尔|Canada|Toronto|Vancouver|(?:^|[^a-z])CA(?:$|[^a-z])`), "CA"},
+	{regexp.MustCompile(`(?i)澳大利亚|澳洲|悉尼|墨尔本|Australia|Sydney|Melbourne|(?:^|[^a-z])AU(?:$|[^a-z])`), "AU"},
+	{regexp.MustCompile(`(?i)新西兰|新西蘭|奥克兰|New\s*Zealand|Auckland|(?:^|[^a-z])NZ(?:$|[^a-z])`), "NZ"},
+	{regexp.MustCompile(`(?i)俄罗斯|俄羅斯|莫斯科|圣彼得堡|伯力|Russia|Moscow|(?:^|[^a-z])RU(?:$|[^a-z])`), "RU"},
+	// 长词优先：印度尼西亚 / 印尼 必须排在「印度」之前，否则无旗名会被误归 IN。
+	{regexp.MustCompile(`(?i)印度尼西亚|印尼|雅加达|Indonesia|Jakarta|(?:^|[^a-z])ID(?:$|[^a-z])`), "ID"},
+	{regexp.MustCompile(`(?i)印度|孟买|班加罗尔|新德里|India|Mumbai|(?:^|[^a-z])IN(?:$|[^a-z])`), "IN"},
+	{regexp.MustCompile(`(?i)土耳其|伊斯坦布尔|Turkey|Türkiye|Istanbul|(?:^|[^a-z])TR(?:$|[^a-z])`), "TR"},
+	{regexp.MustCompile(`(?i)阿根廷|布宜诺斯艾利斯|Argentina|(?:^|[^a-z])AR(?:$|[^a-z])`), "AR"},
+	{regexp.MustCompile(`(?i)巴西|圣保罗|里约|Brazil|Sao\s*Paulo|(?:^|[^a-z])BR(?:$|[^a-z])`), "BR"},
+	{regexp.MustCompile(`(?i)泰国|泰國|曼谷|Thailand|Bangkok|(?:^|[^a-z])TH(?:$|[^a-z])`), "TH"},
+	{regexp.MustCompile(`(?i)越南|胡志明|河内|Vietnam|(?:^|[^a-z])VN(?:$|[^a-z])`), "VN"},
+	{regexp.MustCompile(`(?i)马来西亚|馬來西亞|吉隆坡|Malaysia|(?:^|[^a-z])MY(?:$|[^a-z])`), "MY"},
+	{regexp.MustCompile(`(?i)菲律宾|菲律賓|马尼拉|Philippines|Manila|(?:^|[^a-z])PH(?:$|[^a-z])`), "PH"},
+	{regexp.MustCompile(`(?i)瑞士|苏黎世|日内瓦|Switzerland|Zurich|(?:^|[^a-z])CH(?:$|[^a-z])`), "CH"},
+	{regexp.MustCompile(`(?i)瑞典|斯德哥尔摩|Sweden|Stockholm|(?:^|[^a-z])SE(?:$|[^a-z])`), "SE"},
+	{regexp.MustCompile(`(?i)芬兰|芬蘭|赫尔辛基|Finland|Helsinki|(?:^|[^a-z])FI(?:$|[^a-z])`), "FI"},
+	{regexp.MustCompile(`(?i)挪威|奥斯陆|Norway|Oslo|(?:^|[^a-z])NO(?:$|[^a-z])`), "NO"},
+	{regexp.MustCompile(`(?i)丹麦|丹麥|哥本哈根|Denmark|(?:^|[^a-z])DK(?:$|[^a-z])`), "DK"},
+	{regexp.MustCompile(`(?i)冰岛|冰島|Iceland|(?:^|[^a-z])IS(?:$|[^a-z])`), "IS"},
+	{regexp.MustCompile(`(?i)爱尔兰|愛爾蘭|都柏林|Ireland|Dublin|(?:^|[^a-z])IE(?:$|[^a-z])`), "IE"},
+	{regexp.MustCompile(`(?i)意大利|義大利|米兰|罗马|Italy|Milan|(?:^|[^a-z])IT(?:$|[^a-z])`), "IT"},
+	{regexp.MustCompile(`(?i)西班牙|马德里|巴塞罗那|Spain|Madrid|(?:^|[^a-z])ES(?:$|[^a-z])`), "ES"},
+	{regexp.MustCompile(`(?i)葡萄牙|里斯本|Portugal|(?:^|[^a-z])PT(?:$|[^a-z])`), "PT"},
+	{regexp.MustCompile(`(?i)奥地利|奧地利|维也纳|Austria|Vienna|(?:^|[^a-z])AT(?:$|[^a-z])`), "AT"},
+	{regexp.MustCompile(`(?i)比利时|比利時|布鲁塞尔|Belgium|(?:^|[^a-z])BE(?:$|[^a-z])`), "BE"},
+	{regexp.MustCompile(`(?i)卢森堡|盧森堡|Luxembourg|(?:^|[^a-z])LU(?:$|[^a-z])`), "LU"},
+	{regexp.MustCompile(`(?i)波兰|波蘭|华沙|Poland|Warsaw|(?:^|[^a-z])PL(?:$|[^a-z])`), "PL"},
+	{regexp.MustCompile(`(?i)捷克|布拉格|Czech|Prague|(?:^|[^a-z])CZ(?:$|[^a-z])`), "CZ"},
+	{regexp.MustCompile(`(?i)匈牙利|布达佩斯|Hungary|(?:^|[^a-z])HU(?:$|[^a-z])`), "HU"},
+	{regexp.MustCompile(`(?i)罗马尼亚|羅馬尼亞|Romania|(?:^|[^a-z])RO(?:$|[^a-z])`), "RO"},
+	{regexp.MustCompile(`(?i)保加利亚|Bulgaria|(?:^|[^a-z])BG(?:$|[^a-z])`), "BG"},
+	{regexp.MustCompile(`(?i)希腊|希臘|雅典|Greece|(?:^|[^a-z])GR(?:$|[^a-z])`), "GR"},
+	{regexp.MustCompile(`(?i)乌克兰|烏克蘭|基辅|Ukraine|(?:^|[^a-z])UA(?:$|[^a-z])`), "UA"},
+	{regexp.MustCompile(`(?i)以色列|特拉维夫|Israel|(?:^|[^a-z])IL(?:$|[^a-z])`), "IL"},
+	{regexp.MustCompile(`(?i)阿联酋|迪拜|阿布扎比|UAE|Dubai|(?:^|[^a-z])AE(?:$|[^a-z])`), "AE"},
+	{regexp.MustCompile(`(?i)沙特|利雅得|Saudi|(?:^|[^a-z])SA(?:$|[^a-z])`), "SA"},
+	{regexp.MustCompile(`(?i)南非|约翰内斯堡|South\s*Africa|(?:^|[^a-z])ZA(?:$|[^a-z])`), "ZA"},
+	{regexp.MustCompile(`(?i)墨西哥|Mexico|(?:^|[^a-z])MX(?:$|[^a-z])`), "MX"},
+	{regexp.MustCompile(`(?i)智利|圣地亚哥|Chile|(?:^|[^a-z])CL(?:$|[^a-z])`), "CL"},
+	{regexp.MustCompile(`(?i)哥伦比亚|Colombia|(?:^|[^a-z])CO(?:$|[^a-z])`), "CO"},
+	{regexp.MustCompile(`(?i)巴基斯坦|Pakistan|(?:^|[^a-z])PK(?:$|[^a-z])`), "PK"},
+	{regexp.MustCompile(`(?i)尼日利亚|Nigeria|(?:^|[^a-z])NG(?:$|[^a-z])`), "NG"},
+	{regexp.MustCompile(`(?i)埃及|开罗|Egypt|(?:^|[^a-z])EG(?:$|[^a-z])`), "EG"},
+	{regexp.MustCompile(`(?i)哈萨克斯坦|Kazakhstan|(?:^|[^a-z])KZ(?:$|[^a-z])`), "KZ"},
+	{regexp.MustCompile(`(?i)中国|中國|回国|大陆|北京|上海|广州|深圳|China|(?:^|[^a-z])CN(?:$|[^a-z])`), "CN"},
+}
+
+// flagEmojiRegion 解码 Unicode Regional Indicator 对（如 🇭🇰 → HK，🇯🇵 → JP），
+// 支持全球全部 ISO 3166-1 alpha-2 国旗 Emoji。
+func flagEmojiRegion(name string) string {
+	const base = 0x1F1E6
+	var first rune
+	for _, r := range name {
+		if r >= base && r <= base+25 {
+			if first == 0 {
+				first = r
+				continue
+			}
+			code := string([]byte{byte('A' + (first - base)), byte('A' + (r - base))})
+			if code == "UK" {
+				return "GB"
+			}
+			return code
+		}
+		first = 0
+	}
+	return ""
 }
 
 func guessRegion(name string) string {
+	if code := flagEmojiRegion(name); code != "" {
+		return code
+	}
 	for _, g := range regionGuess {
 		if g.re.MatchString(name) {
 			return g.code

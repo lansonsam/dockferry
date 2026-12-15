@@ -172,16 +172,23 @@ func maskEnv(env []string) []string {
 	return out
 }
 
-// Restart 重启容器（用户显式请求）。
+// Restart 重启容器（用户显式请求）。与 DNS 注入重建按容器互斥：重建期间容器改名 / 停机，
+// 并发重启可能按旧引用把已停的旧容器重新拉起，与域名新容器争用端口和静态地址。
 func (s *Service) Restart(ctx context.Context, id string) error {
 	if err := s.Supported(); err != nil {
 		return err
 	}
+	d, unlock, err := s.resolveLocked(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	id = d.ID
 	if err := s.docker.Restart(ctx, id); err != nil {
 		if errors.Is(err, docker.ErrNotFound) {
 			return fail(ErrNotFound, "容器不存在")
 		}
-		return err
+		return fail(ErrDocker, "重启容器失败（%s）：%s", "docker-restart", s.dockerReason(err))
 	}
 	s.logf("已重启容器 %s", id)
 	s.publish(map[string]any{"container": id, "restarted": true})

@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { DnsCachePage } from "@/components/dns/cache-page";
-
-export const metadata: Metadata = { title: "DNS 缓存" };
+import { redirect } from "next/navigation";
 
 export default function DnsCacheRoute() {
-  return (
-    <DnsCachePage />
-  );
+  redirect("/dns/servers?tab=cache");
 }

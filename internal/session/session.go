@@ -78,6 +78,8 @@ func WriteError(w http.ResponseWriter, err error) {
 }
 
 type credential struct {
+	// 和密码一起原子保存。旧版凭据缺少此字段，按已完成处理。
+	Pending bool   `json:"setupPending,omitempty"`
 	Version int    `json:"version"`
 	Salt    []byte `json:"salt"`
 	Hash    []byte `json:"hash"`
@@ -265,9 +267,10 @@ func (s *Store) start(w http.ResponseWriter, r *http.Request) {
 }
 
 // Caller holds s.mu.
-func (s *Store) setPassword(password string) error {
+func (s *Store) setPassword(password string, pending bool) error {
 	cred, err := newCredential(password)
 	if err == nil {
+		cred.Pending = pending
 		err = saveCredential(s.path, cred)
 	}
 	if err != nil {
@@ -304,6 +307,11 @@ func (s *Store) check(password string) error {
 
 // Setup 首次设置管理员密码并签发会话；并发调用只有一个成功。
 func (s *Store) Setup(w http.ResponseWriter, r *http.Request, password string) error {
+	return s.CreateAdmin(w, r, password, false)
+}
+
+// CreateAdmin 在网关向导完成前不签发面板会话。Initialized 仍表示有凭据，重启必须打开原数据库。
+func (s *Store) CreateAdmin(w http.ResponseWriter, r *http.Request, password string, pending bool) error {
 	if err := ValidateNew(password); err != nil {
 		return err
 	}
@@ -312,9 +320,42 @@ func (s *Store) Setup(w http.ResponseWriter, r *http.Request, password string) e
 	if s.password != nil {
 		return ErrAlreadyInitialized
 	}
-	if err := s.setPassword(password); err != nil {
+	if err := s.setPassword(password, pending); err != nil {
 		return err
 	}
+	if !pending {
+		s.start(w, r)
+	}
+	return nil
+}
+
+func (s *Store) SetupPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.password != nil && s.password.Pending
+}
+
+func (s *Store) VerifySetup(password string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.password == nil || !s.password.Pending {
+		return ErrNotInitialized
+	}
+	return s.check(password)
+}
+
+func (s *Store) FinishSetup(w http.ResponseWriter, r *http.Request) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.password == nil || !s.password.Pending {
+		return ErrNotInitialized
+	}
+	c := *s.password
+	c.Pending = false
+	if err := saveCredential(s.path, &c); err != nil {
+		return ErrStorage
+	}
+	s.password = &c
 	s.start(w, r)
 	return nil
 }
@@ -322,7 +363,7 @@ func (s *Store) Setup(w http.ResponseWriter, r *http.Request, password string) e
 func (s *Store) Login(w http.ResponseWriter, r *http.Request, password string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.password == nil {
+	if s.password == nil || s.password.Pending {
 		return ErrNotInitialized
 	}
 	if err := s.check(password); err != nil {
@@ -359,7 +400,7 @@ func (s *Store) ChangePassword(r *http.Request, current, next string) error {
 	if err := s.check(current); err != nil {
 		return err
 	}
-	if err := s.setPassword(next); err != nil {
+	if err := s.setPassword(next, false); err != nil {
 		return err
 	}
 	for k := range s.sessions {

@@ -1,9 +1,8 @@
 import { ApiError } from "@/lib/api/client";
-import { PROXY_LABEL } from "@/lib/brand";
-import type { EnvCheck, SetupComplete, SetupNetwork, SetupResult } from "@/schemas/setup";
+import type { EnvCheck, SetupNetwork } from "@/schemas/setup";
 import type { Network } from "@/schemas/container";
-import { buildConfigJson, db, mutateBoth } from "./db";
-import { sleep, uid } from "./random";
+import { db } from "./db";
+import { sleep } from "./random";
 
 /** 浏览器 mock 与 Next 服务端 mock 状态之间的桥（初始化状态需要被 proxy.ts 读到） */
 async function serverFetch(path: string, init?: RequestInit) {
@@ -46,72 +45,8 @@ export async function setupNetwork(input: SetupNetwork): Promise<Network> {
   return d.network;
 }
 
-export async function setupComplete(input: SetupComplete): Promise<SetupResult> {
-  await sleep(1400);
-  // 完整向导在「密码」步骤只提交密码（和可选的数据库），其余配置之后走普通接口。
-  if (!input.network) {
-    await serverFetch("/api/mock/setup/complete", { method: "POST", body: JSON.stringify({ password: input.password }) });
-    return { ok: true, nodesAdded: 0, containersJoined: 0, snapshotId: null };
-  }
-  const d = db();
-  // 1. 网络（若上一步没点“创建”，这里补建）
-  if (d.network.name !== input.network.name || d.network.status !== "ok") await setupNetwork(input.network);
+export const setupAdmin = (input: unknown) =>
+  serverFetch("/api/mock/setup/admin", { method: "POST", body: JSON.stringify(input) });
 
-  // 2. 订阅 / 节点：向导里的改动直接应用（不走草稿）
-  let nodesAdded = 0;
-  if (input.subscription?.url) {
-    const sub = input.subscription;
-    mutateBoth((s) => {
-      if (!s.subscriptions.some((x) => x.url === sub.url))
-        s.subscriptions.push({
-          id: uid("sub-"), name: sub.name || "我的订阅", url: sub.url, enabled: true, autoUpdateHours: 12, include: "", exclude: "", renameRules: "",
-          nodeCount: 0, lastUpdated: null, usage: null, history: [],
-        });
-    });
-  }
-  if (input.nodeLinks?.trim()) {
-    const { handleMock } = await import("./handlers");
-    const r = (await handleMock("POST", "/nodes/import", { text: input.nodeLinks })) as { added: number };
-    nodesAdded = r.added;
-  }
-
-  // 3. DNS 预设
-  mutateBoth((s) => {
-    const domestic = input.dns.preset === "domestic_first";
-    s.dnsConfig.fakeip.enabled = input.dns.fakeip;
-    s.dnsConfig.finalServer = domestic ? "阿里 DoH" : "Cloudflare DoH";
-    s.dnsConfig.antiPollution = domestic ? "verify_cn_ip" : "foreign_first";
-    for (const f of s.dnsFilters) if (f.id === "flt-1" || f.id === "flt-3") f.enabled = input.dns.adblock;
-    if (!input.dns.adblock) for (const f of s.dnsFilters) f.enabled = false;
-  });
-
-  // 4. 容器加入代理网络
-  let containersJoined = 0;
-  const used = new Set(d.containers.flatMap((c) => c.networks.filter((n) => n.proxy).map((n) => n.ip)));
-  for (const id of input.containers) {
-    const c = d.containers.find((x) => x.id === id);
-    if (!c || c.proxied || c.state !== "running" || c.networks.some((n) => n.name === "host")) continue;
-    let i = 30;
-    while (used.has(`172.30.0.${i}`)) i++;
-    used.add(`172.30.0.${i}`);
-    c.networks.unshift({ name: d.network.name, ip: `172.30.0.${i}`, proxy: true });
-    c.proxied = true;
-    c.outbound = "rule";
-    c.labels[PROXY_LABEL] = "true";
-    containersJoined++;
-  }
-  d.network.members = d.containers.filter((c) => c.proxied).length;
-
-  // 5. 快照 + 草稿同步
-  const snapId = uid("snap-");
-  d.snapshots.unshift({
-    meta: { id: snapId, createdAt: new Date().toISOString(), reason: "初始化向导", sizeBytes: buildConfigJson(d.applied).length, changes: 0, auto: true },
-    state: structuredClone(d.applied),
-  });
-  d.draft = structuredClone(d.applied);
-  d.changes = [];
-
-  // 6. 服务端：标记已初始化、保存密码、签发会话
-  await serverFetch("/api/mock/setup/complete", { method: "POST", body: JSON.stringify({ password: input.password }) });
-  return { ok: true, nodesAdded, containersJoined, snapshotId: snapId };
-}
+export const setupComplete = (input: unknown) =>
+  serverFetch("/api/mock/setup/complete", { method: "POST", body: JSON.stringify(input) });

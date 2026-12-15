@@ -1,10 +1,5 @@
-import type { Metadata } from "next";
-import { BackupPage } from "@/components/settings/backup-page";
-
-export const metadata: Metadata = { title: "备份与恢复" };
+import { redirect } from "next/navigation";
 
 export default function BackupRoute() {
-  return (
-    <BackupPage />
-  );
+  redirect("/settings/config?tab=backup");
 }

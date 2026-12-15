@@ -34,7 +34,7 @@ const STATUS: Record<DnsLogStatus, { label: string; cls: string }> = {
 };
 const ALL = "__all";
 
-export function DnsLogsPage() {
+export function DnsLogsPage({ embedded }: { embedded?: boolean } = {}) {
   const paused = useLogStore((s) => s.paused.dns);
   const togglePaused = useLogStore((s) => s.togglePaused);
   const { items, buffered, clear, channelStatus } = useDnsStream(paused);
@@ -118,21 +118,25 @@ export function DnsLogsPage() {
     [dnsConfig],
   );
 
+  const actionButtons = (
+    <>
+      <Button variant={paused ? "default" : "outline"} size="sm" onClick={() => togglePaused("dns")}>
+        {paused ? <Play /> : <Pause />} {paused ? `继续${buffered ? `（${buffered} 条新记录）` : ""}` : "暂停"}
+      </Button>
+      <Button variant="outline" size="sm" onClick={clear}><Eraser /> 清屏</Button>
+    </>
+  );
+
   return (
     <>
-      <PageHeader
-        title="查询日志"
-        description="实时查询 · 空格键暂停"
-        actions={
-          <>
-            <Button variant={paused ? "default" : "outline"} size="sm" onClick={() => togglePaused("dns")}>
-              {paused ? <Play /> : <Pause />} {paused ? `继续${buffered ? `（${buffered} 条新记录）` : ""}` : "暂停"}
-            </Button>
-            <Button variant="outline" size="sm" onClick={clear}><Eraser /> 清屏</Button>
-          </>
-        }
-      />
-      <div className="mb-6 flex flex-wrap items-center gap-3">
+      {!embedded && (
+        <PageHeader
+          title="查询日志"
+          description="实时查询 · 空格键暂停"
+          actions={actionButtons}
+        />
+      )}
+      <div className="mb-4 flex flex-wrap items-center gap-3">
         <Input data-page-search value={kw} onChange={(e) => setKw(e.target.value)} placeholder="筛选域名 / 客户端 / 结果" className="w-full font-mono sm:w-72" />
         <Select value={status} onValueChange={setStatus}>
           <SelectTrigger size="sm"><SelectValue /></SelectTrigger>
@@ -148,10 +152,11 @@ export function DnsLogsPage() {
             {clients.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
           </SelectContent>
         </Select>
-        <div className="ml-auto flex gap-1.5 text-xs text-muted-foreground">
+        <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {(["blocked", "cached", "fakeip"] as const).map((s) => (
             <Badge key={s} variant="outline" className="font-mono">{STATUS[s].label} {items.filter((i) => i.status === s).length}</Badge>
           ))}
+          {embedded && actionButtons}
         </div>
       </div>
       {channelStatus === "reconnecting" && <p role="status" className="mb-2 text-sm text-warning">DNS 日志连接已断开，正在重连。请确认反向代理支持 /ws/dns 的 WebSocket 连接。</p>}

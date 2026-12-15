@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, Copy, Download, FileDiff, Loader2, Save, ShieldCheck, XCircle } from "lucide-react";
+import { Archive, CheckCircle2, Copy, Download, FileCode2, FileDiff, Loader2, Save, ShieldCheck, Sliders, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +20,7 @@ import { qk } from "@/lib/query-keys";
 import { usePendingStore } from "@/stores/pending-store";
 import type { Override } from "@/schemas/system";
 import { downloadText, formatDateTime } from "@/lib/utils";
+import { BackupPage } from "./backup-page";
 
 function CheckLine({ ok, output }: { ok: boolean; output: string }) {
   return (
@@ -69,6 +71,19 @@ function OverrideEditorInner({ initial }: { initial: Override }) {
 }
 
 export function ConfigPage() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const rawTab = params.get("tab");
+  const tab = rawTab === "override" ? "override" : rawTab === "backup" ? "backup" : "current";
+  const setTab = (next: string) => {
+    const sp = new URLSearchParams(params.toString());
+    if (next === "override" || next === "backup") sp.set("tab", next);
+    else sp.delete("tab");
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+
   const current = useQuery({ queryKey: qk.config.current(), queryFn: configApi.current });
   const setDiffOpen = usePendingStore((s) => s.setDiffOpen);
   const pendingCount = usePendingStore((s) => s.changes.length);
@@ -86,29 +101,44 @@ export function ConfigPage() {
     onError: (e) => toast.error(e.message),
   });
 
-  if (current.error) return <ErrorState error={current.error} onRetry={() => void current.refetch()} />;
+  if (tab !== "backup" && current.error) return <ErrorState error={current.error} onRetry={() => void current.refetch()} />;
   return (
     <>
       <PageHeader
-        title="配置文件"
-        description={current.data ? `生成于 ${formatDateTime(current.data.generatedAt)}` : undefined}
+        title="配置与备份"
+        description={
+          tab === "backup"
+            ? "导出整套配置用于迁移，或从应用快照快速回滚"
+            : current.data
+              ? `生成于 ${formatDateTime(current.data.generatedAt)}`
+              : undefined
+        }
         actions={
-          <>
-            <Button variant="outline" size="sm" onClick={() => check.mutate()} disabled={check.isPending}>
-              {check.isPending ? <Loader2 className="animate-spin" /> : <ShieldCheck />} 校验草稿（sing-box check）
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setDiffOpen(true)}>
-              <FileDiff /> 草稿差异 {pendingCount > 0 && <Badge className="ml-1 h-4 px-1.5">{pendingCount}</Badge>}
-            </Button>
-          </>
+          tab !== "backup" ? (
+            <>
+              <Button variant="outline" size="sm" onClick={() => check.mutate()} disabled={check.isPending}>
+                {check.isPending ? <Loader2 className="animate-spin" /> : <ShieldCheck />} 校验草稿（sing-box check）
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setDiffOpen(true)}>
+                <FileDiff /> 草稿差异 {pendingCount > 0 && <Badge className="ml-1 h-4 px-1.5">{pendingCount}</Badge>}
+              </Button>
+            </>
+          ) : undefined
         }
       />
-      <Tabs defaultValue="current">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="current">当前配置（只读）</TabsTrigger>
-          <TabsTrigger value="override">高级覆盖</TabsTrigger>
+          <TabsTrigger value="current" className="gap-1.5 px-3.5">
+            <FileCode2 className="size-3.5" /> 当前配置
+          </TabsTrigger>
+          <TabsTrigger value="override" className="gap-1.5 px-3.5">
+            <Sliders className="size-3.5" /> 高级覆盖
+          </TabsTrigger>
+          <TabsTrigger value="backup" className="gap-1.5 px-3.5">
+            <Archive className="size-3.5" /> 备份与快照
+          </TabsTrigger>
         </TabsList>
-        <TabsContent value="current" className="mt-3 space-y-3">
+        <TabsContent value="current" className="mt-4 space-y-3">
           {current.data && <CheckLine {...current.data.check} />}
           {checkResult && <CheckLine {...checkResult} />}
           <div className="flex gap-2">
@@ -130,8 +160,11 @@ export function ConfigPage() {
           {current.data ? <CodeEditor value={current.data.json} readOnly height="calc(100svh - 330px)" /> : <Skeleton className="h-[500px]" />}
           <p className="text-xs text-muted-foreground">敏感字段（密码、私钥）在面板中显示为 ******，实际配置由 dockferry-core 生成。</p>
         </TabsContent>
-        <TabsContent value="override" className="mt-3">
+        <TabsContent value="override" className="mt-4">
           <OverrideEditor />
+        </TabsContent>
+        <TabsContent value="backup" className="mt-4">
+          <BackupPage embedded />
         </TabsContent>
       </Tabs>
     </>

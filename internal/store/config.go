@@ -1,6 +1,6 @@
 // Package store 是持久化层，支持 SQLite（默认，单文件）和 PostgreSQL。
 //
-// 数据库在首次初始化时选定（POST /setup/complete 的 database 字段），选择结果保存在
+// 数据库在首次初始化时选定（POST /setup/admin 的 database 字段），选择结果保存在
 // <数据目录>/database.json；也可以用环境变量 DOCKFERRY_DB_DRIVER / DOCKFERRY_DB_DSN
 // 固定，此时初始化向导不能再改。各接口模块将来只拿到自己那几张表的窄接口，由 app 注入。
 package store
