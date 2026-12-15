@@ -1,34 +1,44 @@
 DockFerry：开源 sing-box 网关面板，按 Docker 容器分流 + 分流 DNS + 监控。
 
-## v1.1.1 更新与修复
+## v1.1.2-beta.2 更新与修复（预发布）
 
-- **发布修复**　v1.1.0 的构建流水线因一项测试依赖宿主环境而中断，未产出镜像和安装包。该测试在有 Docker socket 的机器上（如 CI 运行环境）会误判容器分流可用。v1.1.1 修正测试使其与宿主环境无关，功能代码与 v1.1.0 一致。请直接使用本版本，跳过 v1.1.0。
+- **策略组防风暴与选路优化**　新增策略组排除正则 `exclude_filter`（默认排除常见 `2x/3x/5x/10x` 高倍率、流量/到期/官网/星链及冷门标签），推荐间隔 `600s`、容差 `120ms`；对 `type=urltest` 且 `filter=".*"` 的全量自动组自动将候选上限收敛至 24 个（保留全部显式成员），避免大节点池并发测速打爆中转入口。开启 `experimental.cache_file` 自动保留 Clash 选路，并与面板显式选择代次联动，避免旧缓存覆盖新配置。
+- **路由顺序与 DNS 抗波动**　修正编译后的 `route.rules` 顺序，在容器 `source_ip_cidr` 规则前优先保护私网/局域网直连及国内与用户分流规则；节点与 DNS 自身域名强制优先走直连 bootstrap 解析，避免自动选路抖动连带海外 DNS 雪崩，新增 5s 超时与 30s 乐观缓存。
+- **容器拓扑与安全 DNS 注入重建**　新增容器网络三层拓扑画布（支持拖线接入、选中连线按 `Delete` 拔线）；提供一键安全 DNS 注入重建，校验不可变容器 ID / 网络 ID 接管身份、合并保留 `HostConfig.Mounts`（含匿名卷原卷名）与多网卡策略、重建前后核验网关 DNS 与容器内 `nslookup` 解析，独立恢复超时且不谎报回滚结果。
+- **初始化向导与并发安全**　补全管理员创建与网关初始化两段式独占凭证流程，新增受限 `POST /api/v1/setup/subscription` 避免向导阶段 401，向导写操作与 `complete` 加并发提交门闸，`SetupReady` 拒绝降级与在途任务，配置应用终态与修订同事务提交。
+- **测速、流量与日志中心**　新增全局并发测速页与跨页进度条，明确 `skipped` 状态不将停用节点计为超时；实时流量统一服务端毫秒时间戳、支持 60s/300s 完整回填并区分停滞与真实零流量；新增访问日志与 sing-box 日志管道。
+- **全新管理脚本 `install.sh`**　升级终端彩色交互菜单与非交互子命令，完整支持 `install` / `update` / `uninstall` / `doctor` / `status`，升级前自动备份本地数据，卸载默认保留数据且不触碰 Tailscale `ip rule` 5210–5270 与路由表 52。
 
-## v1.1.0 更新与修复
+## 从 v1.1.1 / v1.1.2-beta.1 升级
 
-- **容器 DNS**　修复已加入代理网络的容器在没有查询记录时被误报为“未走代理网络”的问题。容器详情显示 Docker 显式配置的上游。日志页区分暂停、筛选无结果、连接中断与监听失败，并按实际网关给出对照测试命令。此次更新不会改写容器的 DNS。
-- **初始化向导**　支持在登录后检查宿主机环境和端口、创建代理网络、导入订阅或分享链接、选择 DNS 预设并接入容器。部分容器接入失败时会保留成功项，显示失败数量和原因。
-- **规则预演**　可使用本地缓存匹配 GeoSite、GeoIP 和自定义规则集。缺少缓存或解析信息时会提示结果无法确定，避免将默认出站当作已验证的结论。
-- **订阅与内核**　支持从内网自托管服务拉取订阅。修正 Shadowsocks 的 simple-obfs 名称和插件参数转换，以及直连规则集下载配置导致的内核校验失败。
-- **实时监控**　统一实时频道的会话复查和关闭流程。停止服务时等待后台任务退出，减少日志和数据库资源冲突。
+1. 先备份数据目录（使用外部 PostgreSQL 时需单独备份数据库）。升级后自动执行 **v8 迁移**（新增策略组 `exclude_filter` / `selection_epoch` 与容器接管实例/网络 ID 字段）。
+2. 旧库中已存在的容器接管记录缺少实例 ID 与网络 ID，如需使用一键 DNS 注入重建，请先在面板重新确认接管绑定，并先用独立测试容器验证卷与 `nslookup` 解析。
+3. 旧库中已有的 `自动选择` 会保留原 `interval` / `tolerance` 与空 `exclude_filter`（重新应用时 `filter=".*"` 已自动生效 24 节点上限）；建议在「策略组」编辑页应用推荐排除规则与 `600s` / `120ms` 参数，并视本地可达性检查旧 Cloudflare DoH 出站后重新应用。
+4. 确保 `DataDir/singbox` 已持久挂载且可写，供 `dockferry.db` 保存选路缓存。
 
-## 从 v1.0.x 升级
-
-1. 先备份数据目录。使用外部 PostgreSQL 时还需单独备份数据库。正常升级无需卸载或清空数据。
-2. 新安装默认使用混合代理端口 `17890` 和透明代理端口 `17893`。已保存自定义端口的实例请以面板设置为准。
-3. 数据库迁移 v7 会清空旧的二进制规则集预演缓存，保留规则集定义和源格式缓存。升级后请在「规则集」页刷新二进制规则集，再做本地预演。运行中的内核独立下载规则集。
-
-## 安装
+## 安装（预发布版）
 
 要求 Linux amd64、Docker 28+（带 compose 插件）、nftables 和内核模块 `nft_tproxy`。
 
-下载本页附件 `install.sh` 后运行 `sudo env DOCKFERRY_VERSION=1.1.1 bash install.sh`。国内网络可使用 [README 的加速安装命令](https://github.com/lansonsam/dockferry/blob/v1.1.1/README.md#国内加速安装)，校验脚本后从 Docker Hub 拉取固定版本镜像。
+下载本页附件 `install.sh` 后运行：
+
+```bash
+sudo bash install.sh install --version 1.1.2-beta.2
+# 或从已有安装升级到本预发布版
+sudo bash install.sh update --version 1.1.2-beta.2
+```
+
+国内网络可使用 [README 的一键安装命令](https://github.com/lansonsam/dockferry/blob/v1.1.2-beta.2/README.md#一键安装)（加上 `--version 1.1.2-beta.2 --registry dockerhub`）。
 
 安装时输入这台机器的内网地址，之后在局域网浏览器打开 `http://<内网地址>:3088`，按向导创建管理员。
 
 面板走明文 HTTP，只应在可信的局域网 / Tailscale 内访问，不要把 3088 端口暴露到公网（同网段的人能抓包看到密码和 Cookie）；公网访问请加 HTTPS 反向代理。
 
-镜像（linux/amd64，core 内置 sing-box 1.14.8）：`ghcr.io/lansonsam/dockferry-core`、`ghcr.io/lansonsam/dockferry-web`，Docker Hub 同名 `lansonsam/dockferry-*`。
+镜像（linux/amd64，core 内置 sing-box 1.14.8）：`ghcr.io/lansonsam/dockferry-core:1.1.2-beta.2`、`ghcr.io/lansonsam/dockferry-web:1.1.2-beta.2`，Docker Hub 同名 `lansonsam/dockferry-*:1.1.2-beta.2`（本预发布版不覆盖 `latest`）。
+
+## 历史版本：v1.1.1 更新与修复
+
+- **发布修复**　v1.1.0 的构建流水线因一项测试依赖宿主环境而中断，未产出镜像和安装包。该测试在有 Docker socket 的机器上（如 CI 运行环境）会误判容器分流可用。v1.1.1 修正测试使其与宿主环境无关，功能代码与 v1.1.0 一致。
 
 ## 功能
 
@@ -42,4 +52,4 @@ DockFerry：开源 sing-box 网关面板，按 Docker 容器分流 + 分流 DNS 
 
 - 只提供 amd64 镜像；只处理 IPv4 分流。
 - 面板内升级 sing-box（`POST /core/upgrade`）未实现，升级 = 换镜像版本。
-- Docker 内置解析器、应用缓存或加密 DNS 都可能影响可见的查询数量。请在「容器详情 → 最近 DNS」对比默认解析和指定网关解析，再决定是否需要修改 Compose 服务的 DNS。
+- 容器一键 DNS 注入重建仅保留挂载卷与配置，不会保留未挂卷的容器可写层改动，且需要镜像具备 `nslookup` 验证解析。
