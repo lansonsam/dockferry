@@ -23,6 +23,8 @@ func newDNSPanel(t *testing.T, opts Config) (*App, *httptest.Server) {
 	if opts.DataDir == "" {
 		opts.DataDir = t.TempDir()
 	}
+	// DNS 测试按纯面板模式初始化，避免 CI 宿主机的 Docker 触发完整网关向导。
+	opts.DockerSocket = testConfig(opts.DataDir).DockerSocket
 	if opts.DNSListen == "" {
 		opts.DNSListen = "127.0.0.1:0"
 	}
